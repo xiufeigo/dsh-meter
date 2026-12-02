@@ -1530,13 +1530,61 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // ── console plans this profile actually serves ──────────────────────
+    //
+    // A console card is only worth showing when the profile has a provider the
+    // console's plan can meter: the badge reaches the same family through the
+    // same URL / provider-id detection, so a card for an absent family is a
+    // dead-end form. `/providers` answers that cheaply (no probing). While the
+    // answer is in flight nothing renders, which avoids a flash of cards that
+    // may disappear; an unreadable answer falls back to both cards, exactly as
+    // before, so a broken endpoint never removes a binding entry point.
+
+    function useConsolePlans () {
+      const [state, setState] = React.useState({ status: 'loading', families: null })
+      React.useEffect(() => {
+        let alive = true
+        fetch(PROVIDERS_URL, { credentials: 'same-origin', headers: { accept: 'application/json' } })
+          .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+          .then((data) => {
+            if (!alive) return
+            const listed = Array.isArray(data?.providers) ? data.providers : null
+            if (listed === null) {
+              setState({ status: 'error', families: null })
+              report('console-plans', 'bad-payload')
+              return
+            }
+            const families = {}
+            for (const item of listed) {
+              if (typeof item?.family === 'string' && item.family.length > 0) families[item.family] = true
+            }
+            setState({ status: 'ok', families })
+            report('console-plans', `ok ${Object.keys(families).join(',') || 'none'}`)
+          })
+          .catch(() => {
+            if (!alive) return
+            setState({ status: 'error', families: null })
+            report('console-plans', 'error')
+          })
+        return () => { alive = false }
+      }, [])
+      if (state.status === 'error') return CONSOLE_PLANS
+      if (state.status !== 'ok' || state.families === null) return []
+      return CONSOLE_PLANS.filter((plan) => state.families[plan.family] === true)
+    }
+
     function makeSettingsSection (t) {
       return function QuotaSettingsSection () {
+        const plans = useConsolePlans()
         return h(Boundary, { channel: 'settings' },
           h('div', { className: 'qm-set' },
             h('style', null, CSS),
-            h('div', { className: 'qm-sec' }, t('consoleNote')),
-            CONSOLE_PLANS.map((plan) => h(ConsoleCard, { key: plan.family, plan, t })),
+            ...(plans.length === 0
+              ? []
+              : [
+                  h('div', { key: 'console-note', className: 'qm-sec' }, t('consoleNote')),
+                  ...plans.map((plan) => h(ConsoleCard, { key: plan.family, plan, t })),
+                ]),
             h(GatewaySection, { t }),
             h('div', { className: 'qm-sec' }, t('apiKeyNote')),
             h('div', { className: 'qm-mini' }, t('apiKeyHint')),

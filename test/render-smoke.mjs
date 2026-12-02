@@ -260,7 +260,9 @@ for (const expected of ['Usage limits', 'Rolling', 'Weekly', 'Monthly', 'left 10
 // ── 8. settings section (zh + en) ────────────────────────────────────
 activeLocale = 'zh'
 const settingsReg = registrations.find((entry) => entry.name === 'settings.plugins.tab')
-STUBS = []
+// Both console families are served here: the section renders exactly as before.
+const bothConsoles = [{ status: 'ok', families: { stepfun: true, mimo: true } }]
+STUBS = [...bothConsoles]
 const settingsTreeZh = settingsReg.comp()
 const settingsExpandedZh = expandNode(settingsTreeZh)
 text = toText(settingsExpandedZh, 1)
@@ -273,7 +275,7 @@ if (countElements(settingsExpandedZh, 'select') < 2) {
 }
 
 activeLocale = 'en'
-STUBS = []
+STUBS = [...bothConsoles]
 const settingsTreeEn = settingsReg.comp()
 const settingsExpandedEn = expandNode(settingsTreeEn)
 text = toText(settingsExpandedEn, 1)
@@ -283,6 +285,39 @@ for (const expected of ['StepFun', 'Open browser & bind automatically', 'Read Co
 }
 if (countElements(settingsExpandedEn, 'select') < 2) {
   problems.push(`settings en: expected >= 2 <select> dropdowns for Sub2API & New API, got ${countElements(settingsExpandedEn, 'select')}`)
+}
+
+// ── 8b. no provider serves a console plan: its card and header are gone ─
+activeLocale = 'zh'
+STUBS = [{ status: 'ok', families: {} }]
+const settingsNoConsole = expandNode(settingsReg.comp())
+text = toText(settingsNoConsole, 1)
+notes.push(`[settings-no-console-zh] ${text.trim()}`)
+for (const absent of ['控制台类套餐', 'StepFun', '小米 MiMo', '浏览器登录并自动绑定', '从 Edge 读取 Cookie', '账号密码登录']) {
+  if (text.includes(absent)) problems.push(`settings no-console: must not render "${absent}"`)
+}
+for (const present of ['Sub2API', 'New API', '重新通过 URL 自动识别', 'DeepSeek 账号']) {
+  if (!text.includes(present)) problems.push(`settings no-console: the rest must survive, missing "${present}"`)
+}
+if (countElements(settingsNoConsole, 'select') < 2) {
+  problems.push(`settings no-console: expected the gateway dropdowns to survive, got ${countElements(settingsNoConsole, 'select')}`)
+}
+
+// One family served: exactly that card, and the header comes back.
+STUBS = [{ status: 'ok', families: { mimo: true } }]
+const settingsMimoOnly = expandNode(settingsReg.comp())
+text = toText(settingsMimoOnly, 1)
+notes.push(`[settings-mimo-only-zh] ${text.trim()}`)
+if (!text.includes('小米 MiMo') || !text.includes('控制台类套餐')) problems.push('settings mimo-only: the MiMo card must render')
+if (text.includes('StepFun')) problems.push('settings mimo-only: the StepFun card must stay hidden')
+
+// An unreadable provider list fails open: both cards remain bindable.
+STUBS = [{ status: 'error', families: null }]
+const settingsUnreadable = expandNode(settingsReg.comp())
+text = toText(settingsUnreadable, 1)
+notes.push(`[settings-error-zh] ${text.trim()}`)
+for (const expected of ['StepFun', '小米 MiMo']) {
+  if (!text.includes(expected)) problems.push(`settings error: "${expected}" must stay as a fail-open fallback`)
 }
 activeLocale = 'zh'
 

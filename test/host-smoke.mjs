@@ -660,6 +660,24 @@ try {
   assert.equal(byId.custom_plain.family, null)
   assert.equal(byId.custom_plain.source, null)
 
+  // ── 2b. The settings tab hides a console card unless a provider serves it ──
+  // The client reads `family` off this inventory, so a provider that only
+  // relies on the catalog default (no baseURL in the profile) must still name
+  // its console family — otherwise MiMo would vanish from Settings.
+  const hCatalog = makeMockHarness({
+    providersInherited: {
+      'xiaomi-token-plan-cn': { apiKeyEnv: 'XIAOMI_TOKEN_PLAN_CN_API_KEY' },
+      stepfun: { baseURL: 'https://api.stepfun.com/step_plan/v1', apiKeyEnv: 'STEPFUN_API_KEY' },
+    },
+    providersOverride: {},
+  })
+  apply(hCatalog.ctx, { ...testConfig, dataDir: path.join(tempRoot, 'meter-data-catalog') })
+  const catalogProviders = (await hCatalog.invoke('/plugins/dsh-meter/providers')).json.providers
+  const catalogById = Object.fromEntries(catalogProviders.map((p) => [p.id, p]))
+  assert.equal(catalogById['xiaomi-token-plan-cn'].family, 'mimo', 'catalog-default provider keeps its family')
+  assert.equal(catalogById.stepfun.family, 'stepfun', 'api.stepfun.com names the StepFun console')
+  hCatalog.dispose()
+
   // ── 3. Dropdown assignment, persistence, suppression & reset ────────
   plainProxyBillingReady = true
   const assignRes = await h1.invoke('/plugins/dsh-meter/gateways', {

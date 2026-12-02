@@ -109,6 +109,8 @@ MiniMax / Kimi / OpenCode Go / DeepSeek 直接复用「设置 → 模型」里�
 
 **StepFun** 和 **小米 MiMo** 的套餐额度只在控制台里。两者都不需要再碰 Edge：
 
+设置页只会出现你确实配置过的控制台套餐：插件从 `/plugins/dsh-meter/providers` 里找有没有这两个通道（baseURL 命中 `api.stepfun.com`、`token-plan-*.xiaomimimo.com`，或 provider id 命中 `stepfun` / `xiaomi-token-plan-*`），两个都没有时「控制台类套餐」整块不显示；provider 临时读不到时按老样子两张都显示，不会把人挡在绑定入口外。
+
 #### StepFun：账号密码 → 纯接口登录（推荐）
 
 1. 切到 StepFun 模型，圆环会变成 `🔒 绑定`，点它（也可以走 设置 → 内置插件 → 额度仪表）
