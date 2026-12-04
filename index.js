@@ -1019,6 +1019,9 @@ function createPipeClient(child) {
     }
   })
   fromBrowser.on('error', () => { /* the browser went away; pending calls time out */ })
+  // Browser.close racing a browser that already exited (a launch that lost the
+  // profile lock) fails with EPIPE. Unhandled, that error kills the whole host.
+  toBrowser.on('error', () => {})
   child.on('exit', () => {
     for (const entry of pending.values()) entry.reject(new Error('browser exited'))
     pending.clear()
