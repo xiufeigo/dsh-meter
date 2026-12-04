@@ -3825,4 +3825,5 @@ export const internals = {
   maskAccount,
   mimoCookieUsable,
   loginAutofillExpression,
+  createPipeClient,
 }

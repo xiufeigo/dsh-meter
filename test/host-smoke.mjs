@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { Readable } from 'node:stream'
+import { PassThrough, Readable } from 'node:stream'
+import { EventEmitter } from 'node:events'
 import { apply, internals } from '../index.js'
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-meter-host-test-'))
@@ -749,6 +750,16 @@ try {
   assert.equal(reloadedPlain.source, 'manual')
   h2.dispose()
 
+  // ── 5. A browser that died mid-write never takes the host down ──
+  const uncaught = []
+  const onUncaught = (error) => uncaught.push(error)
+  process.on('uncaughtException', onUncaught)
+  const deadBrowser = Object.assign(new EventEmitter(), { stdio: [null, null, null, new PassThrough(), new PassThrough()] })
+  internals.createPipeClient(deadBrowser)
+  deadBrowser.stdio[3].destroy(Object.assign(new Error('This socket has been ended by the other party'), { code: 'EPIPE' }))
+  await new Promise((resolve) => setImmediate(resolve))
+  process.off('uncaughtException', onUncaught)
+  assert.deepEqual(uncaught.map((error) => error.code), [], 'an EPIPE on the CDP write pipe must not escape as an uncaught exception')
   console.log('ALL HOST SMOKE CHECKS PASSED')
 } finally {
   globalThis.fetch = origFetch
