@@ -906,6 +906,28 @@ try {
   await new Promise((resolve) => setImmediate(resolve))
   process.off('uncaughtException', onUncaught)
   assert.deepEqual(uncaught.map((error) => error.code), [], 'an EPIPE on the CDP write pipe must not escape as an uncaught exception')
+
+  {
+    const dyingBrowser = Object.assign(new EventEmitter(), {
+      stdio: [null, null, null, new PassThrough(), new PassThrough()],
+    })
+    const pendingSend = internals.createPipeClient(dyingBrowser).send('Target.createTarget', { url: 'about:blank' })
+    dyingBrowser.emit('exit', 21, null)
+    await assert.rejects(pendingSend, { message: 'browser exited (21)' })
+  }
+
+  {
+    const profileDir = path.join(tempRoot, 'profile-idle')
+    const watched = new EventEmitter()
+    internals.watchProfileChild(profileDir, watched)
+    let idle = false
+    const idleDone = internals.waitForProfileIdle(profileDir).then(() => { idle = true })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(idle, false, 'a profile stays busy until its browser process exits')
+    watched.emit('exit', 0, null)
+    await idleDone
+    assert.equal(idle, true, 'exit releases the profile')
+  }
   console.log('ALL HOST SMOKE CHECKS PASSED')
 } finally {
   globalThis.fetch = origFetch
