@@ -1028,8 +1028,9 @@ function createPipeClient(child) {
   // Browser.close racing a browser that already exited (a launch that lost the
   // profile lock) fails with EPIPE. Unhandled, that error kills the whole host.
   toBrowser.on('error', () => {})
-  child.on('exit', () => {
-    for (const entry of pending.values()) entry.reject(new Error('browser exited'))
+  child.on('exit', (code, signal) => {
+    const detail = code ?? signal
+    for (const entry of pending.values()) entry.reject(new Error(`browser exited (${detail})`))
     pending.clear()
   })
 
@@ -1047,19 +1048,32 @@ function createPipeClient(child) {
           reject(error)
           return
         }
-        setTimeout(() => {
+        const timer = setTimeout(() => {
           if (pending.delete(id)) reject(new Error(`${method} timed out`))
         }, 20_000)
+        timer.unref?.()
       })
     },
   }
 }
 
-// Chromium holds its profile directory until it has fully exited. A browser
-// closed a moment ago (the login window that just bound) needs a moment before
-// another may open the same profile.
-const profileReleasedAt = new Map()
-const PROFILE_RELEASE_GRACE_MS = 2_000
+const profileChildren = new Map()
+
+function watchProfileChild(profileDir, child) {
+  let resolveIdle = () => {}
+  const idle = new Promise((resolve) => { resolveIdle = resolve })
+  const entry = { child, idle }
+  profileChildren.set(profileDir, entry)
+  child.once('exit', () => {
+    resolveIdle()
+    if (profileChildren.get(profileDir) === entry) profileChildren.delete(profileDir)
+  })
+  return entry
+}
+
+function waitForProfileIdle(profileDir) {
+  return profileChildren.get(profileDir)?.idle ?? Promise.resolve()
+}
 
 function cookieStorageKey(cookie) {
   return `${String(cookie?.domain ?? '').toLowerCase()}${String(cookie?.path ?? '/')}\u0000${String(cookie?.name ?? '')}`
@@ -1070,8 +1084,16 @@ async function openBrowserPage({ headless, profileDir, url, seedCookies = [], ov
   if (browserPath === null) {
     throw httpError(500, 'no Chromium browser found — install Chrome or Edge, or set DSH_QUOTA_BROWSER to its executable')
   }
-  const remaining = PROFILE_RELEASE_GRACE_MS - (Date.now() - (profileReleasedAt.get(profileDir) ?? 0))
-  if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
+  const previous = profileChildren.get(profileDir)
+  const forgotten = previous === undefined ? null : setTimeout(() => {
+    previous.child.kill()
+  }, 8_000)
+  forgotten?.unref?.()
+  try {
+    await waitForProfileIdle(profileDir)
+  } finally {
+    if (forgotten !== null) clearTimeout(forgotten)
+  }
   fs.mkdirSync(profileDir, { recursive: true })
   const child = spawn(browserPath, [
     '--remote-debugging-pipe',
@@ -1092,16 +1114,19 @@ async function openBrowserPage({ headless, profileDir, url, seedCookies = [], ov
       : ['--window-size=1180,880', '--new-window']),
     'about:blank',
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: false })
+  const entry = watchProfileChild(profileDir, child)
 
   let cdp = null
+  let closing = false
   const stop = () => {
-    profileReleasedAt.set(profileDir, Date.now())
-    // A polite Browser.close lets Chromium flush its cookie store to disk;
-    // fall back to kill if the process does not exit quickly.
-    try { cdp?.send('Browser.close').catch(() => {}) } catch { /* pipe already dead */ }
-    const killer = setTimeout(() => { try { child.kill() } catch { /* already gone */ } }, 3_000)
-    killer.unref?.()
-    child.once('exit', () => clearTimeout(killer))
+    if (!closing) {
+      closing = true
+      void cdp?.send('Browser.close')?.catch(() => {})
+      const killer = setTimeout(() => { child.kill() }, 3_000)
+      killer.unref?.()
+      child.once('exit', () => clearTimeout(killer))
+    }
+    return entry.idle
   }
   try {
     cdp = createPipeClient(child)
@@ -1141,7 +1166,7 @@ async function openBrowserPage({ headless, profileDir, url, seedCookies = [], ov
     await cdp.send('Page.navigate', { url }, sessionId)
     return { cdp, sessionId, stop, browserPath }
   } catch (error) {
-    stop()
+    await stop()
     throw error
   }
 }
@@ -2292,7 +2317,7 @@ export function apply(ctx, config = {}) {
     KEEPALIVE.delete(family)
     entry.stopped = true
     if (entry.timer !== null) clearInterval(entry.timer)
-    try { entry.page?.stop?.() } catch { /* already gone */ }
+    await entry.page?.stop?.()
   }
 
   async function stopAllKeepAlive() {
@@ -2412,7 +2437,7 @@ export function apply(ctx, config = {}) {
     // Asked to stop while launching (a login window wants this profile): do
     // not park a browser nobody is tracking.
     if ((keepAliveStops.get(family) ?? 0) !== stopsAtLaunch || KEEPALIVE.has(family)) {
-      page.stop()
+      await page.stop()
       return
     }
     const entry = {
@@ -3392,7 +3417,7 @@ export function apply(ctx, config = {}) {
       }
       return false
     } finally {
-      page.stop()
+      await page.stop()
       session.stop = null
     }
   }
@@ -3434,7 +3459,7 @@ export function apply(ctx, config = {}) {
       session.lastError = session.message
     } finally {
       session.updatedAt = Date.now()
-      session.stop?.()
+      await session.stop?.()
       session.stop = null
     }
   }
@@ -3479,7 +3504,7 @@ export function apply(ctx, config = {}) {
     const session = LOGIN_SESSIONS.get(family)
     if (session === undefined) return { phase: 'idle' }
     session.cancelled = true
-    session.stop?.()
+    void session.stop?.()
     session.stop = null
     session.phase = 'cancelled'
     session.message = '已取消'
@@ -3524,7 +3549,7 @@ document.getElementById('save').onclick = async () => {
   ctx.effect(() => () => {
     for (const session of LOGIN_SESSIONS.values()) {
       session.cancelled = true
-      session.stop?.()
+      void session.stop?.()
       session.stop = null
     }
     stopAllKeepAlive().catch(() => {})
@@ -4135,4 +4160,6 @@ export const internals = {
   loginPageExpression,
   loginAutofillExpression,
   createPipeClient,
+  watchProfileChild,
+  waitForProfileIdle,
 }
