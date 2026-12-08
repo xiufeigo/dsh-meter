@@ -120,9 +120,9 @@ MiniMax / Kimi / OpenCode Go / DeepSeek 直接复用「设置 → 模型」里�
 
 #### 小米 MiMo：登录一次，profile 记住设备
 
-1. 同样点开绑定弹窗，可以先把小米账号密码填进「账号密码登录」（可选，用于自动填写）
-2. 点「**浏览器登录并自动绑定**」→ 弹出插件自己的浏览器窗口停在小米登录页，账号密码已填好
-3. 首次在新设备上登录，小米会要**短信验证码**——这一步只有你能做，在窗口里输完即可；插件监听到登录态后自动绑定、自动关窗
+1. 点开绑定弹窗，展开「账号密码登录」，填小米账号和密码，点「**保存并登录**」。插件会打开登录窗口并自动填好账号密码（也可以之后再点「浏览器登录并自动绑定」）
+2. 小米若把这次登录判成**非本机**（或新设备），会要短信验证码。验证码输入框出现在绑定弹窗里——浏览器窗口开在运行 DeepSeek 的那台机器上，远程使用时不用去找它。插件会替你点一次「获取验证码」
+3. 把短信验证码填进弹窗。插件代填到登录页，监听到登录态后自动绑定、自动关窗。若手机没收到短信，多半是登录窗口里还有滑块，得到运行 DeepSeek 的那台机器上滑一下
 
 之后插件的浏览器 profile 就是「受信设备」（jar 里能看到 `passToken` / `deviceId`，有效期约一个月）。控制台 token 过期时，后台保活页会重新落到控制台首页，小米 SSO 看到 `passToken` 就静默发新 token，不要密码、不要验证码。`passToken` 到期或被风控踢掉时，插件才会再弹一次窗口。
 
@@ -233,7 +233,7 @@ dsh plugin --profile desktop add "C:\path\to\dsh-meter"
 - 依赖 DSH 的 `conversation.composer.dock` 与 `settings.plugins.tab` 两个 UI 插槽，随 DSH 版本变化；DSH < 0.2.2-rc.1 可能没有
 - 控制台登录需要 Chromium 系浏览器（Chrome / Edge / Brave / Vivaldi / Opera），Firefox 不支持 `--remote-debugging-pipe`
 - 控制台接口一旦改版，对应的解析要跟着改；StepFun 账密登录依赖其 Passport 接口（`RegisterDevice` / `SignInByPassword`），改版时同样要跟着改
-- 小米首次在新 profile 上登录必须短信验证码（风控要求），账密只能省掉输密码，省不掉验证码；之后 profile 受信就不再要
+- 小米首次在新 profile 上登录必须短信验证码（非本机 / 风控）。验证码在绑定弹窗里输入，插件代填到登录页；账密省不掉这一步。之后 profile 受信就不再要
 - 插件配置项（`cordis.patch.yml`）：`disableAutoKeepAlive`（不启保活浏览器）、`disableAutoLoginWindow`（永不自动弹登录窗）、`headlessRefreshMs`（保活重落的等待上限，默认 15000）、`silentFailuresBeforeWindow`（几次静默失败后才弹窗，默认 3）、`recoverBackoffMs`（退避时间表）
 - DeepSeek 两条官方通道只有余额接口，没有公开的「套餐百分比」接口；余额接口改版时对应解析要跟着改
 - 插件只把百分比、余额、重置时间和套餐名回传给界面，**不显示也不外传任何密钥、Cookie 或账号令牌**

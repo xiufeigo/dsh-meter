@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 import { PassThrough, Readable } from 'node:stream'
 import { EventEmitter } from 'node:events'
 import { apply, internals } from '../index.js'
@@ -220,6 +221,143 @@ try {
     assert.equal(internals.maskAccount('someone@example.com'), 's***@example.com')
     const autofill = internals.loginAutofillExpression('u', 'p')
     assert.ok(autofill.includes('"u"') && autofill.includes('"p"') && autofill.startsWith('(') && autofill.endsWith(')'))
+
+    // Xiaomi shows the SMS step only after the password, and the words 「非本机」
+    // on a password page must not block the submit. The code is typed into the
+    // dialog afterwards; it must not land in the account field.
+    const loginPage = (command, username, password, code, options, spec) => {
+      const nodes = (spec.nodes ?? []).map((partial) => {
+        const node = {
+          tag: partial.tag ?? 'input',
+          id: partial.id ?? '',
+          className: partial.className ?? '',
+          type: partial.type ?? (partial.tag === 'button' ? 'submit' : ''),
+          name: partial.name ?? '',
+          placeholder: partial.placeholder ?? '',
+          autocomplete: partial.autocomplete ?? '',
+          role: partial.role ?? '',
+          text: partial.text ?? '',
+          value: partial.value ?? '',
+          maxLength: partial.maxLength ?? -1,
+          disabled: partial.disabled === true,
+          checked: partial.checked === true,
+          visible: partial.visible !== false,
+          children: [],
+          clicked: 0,
+        }
+        node.offsetWidth = node.visible ? 12 : 0
+        node.offsetHeight = node.visible ? 12 : 0
+        node.textContent = node.text
+        node.innerText = node.text
+        node.getAttribute = (attr) => {
+          if (attr === 'maxlength') return node.maxLength > 0 ? String(node.maxLength) : null
+          if (attr === 'autocomplete') return node.autocomplete || null
+          if (attr === 'placeholder') return node.placeholder || null
+          if (attr === 'name') return node.name || null
+          if (attr === 'type') return node.type || null
+          return null
+        }
+        node.dispatchEvent = () => {}
+        node.click = () => { node.clicked += 1 }
+        node.closest = () => null
+        node.parentElement = { textContent: node.text }
+        return node
+      })
+      const matchAttr = (node, raw) => {
+        const insensitive = /\si$/i.test(raw)
+        const body = raw.replace(/\s+i$/i, '')
+        const parsed = /^([^*=]+)(\*=|=)"?([^"\]]*)"?$/.exec(body)
+        if (parsed === null) return false
+        const actual = parsed[1] === 'role' ? node.role : (node.getAttribute(parsed[1]) ?? '')
+        const left = insensitive ? String(actual).toLowerCase() : String(actual)
+        const right = insensitive ? parsed[3].toLowerCase() : parsed[3]
+        return parsed[2] === '=' ? left === right : left.includes(right)
+      }
+      const matches = (node, sel) => {
+        const selector = sel.trim()
+        if (selector.length === 0) return false
+        let rest = selector
+        let tag = null
+        if (selector[0] !== '#' && selector[0] !== '.' && selector[0] !== '[') {
+          const tagMatch = /^([a-z]+)/i.exec(selector)
+          if (tagMatch !== null) { tag = tagMatch[1].toLowerCase(); rest = selector.slice(tag.length) }
+        }
+        if (tag !== null && node.tag !== tag) return false
+        if (tag === null && rest.length === 0) return false
+        const parts = [...rest.matchAll(/#([^\s#.[]+)|\.([^\s#.[]+)|\[([^\]]+)\]/g)]
+        if (tag === null && parts.length === 0) return false
+        for (const part of parts) {
+          if (part[1] !== undefined && node.id !== part[1]) return false
+          if (part[2] !== undefined && !node.className.split(/\s+/).includes(part[2])) return false
+          if (part[3] !== undefined && !matchAttr(node, part[3])) return false
+        }
+        return true
+      }
+      const document = {
+        body: { innerText: spec.text ?? '', textContent: spec.text ?? '' },
+        querySelectorAll (selector) {
+          const alts = String(selector).split(',')
+          return nodes.filter((node) => alts.some((alt) => matches(node, alt)))
+        },
+      }
+      const expression = internals.loginPageExpression(command, username, password, code, options)
+      const value = vm.runInNewContext(expression, { document, Event: class Event {} })
+      return { value, nodes }
+    }
+    const account = { name: 'account', placeholder: '手机号' }
+    const password = { type: 'password' }
+    const loginButton = { tag: 'button', id: 'login-button', text: '登录' }
+    const passwordPage = { nodes: [account, password, loginButton], text: '非本机登录需要验证' }
+    const submitted = loginPage('act', 'u', 'p', '', { allowSubmit: true }, passwordPage)
+    assert.equal(submitted.value, 'submitted')
+    assert.equal(submitted.nodes[0].value, 'u')
+    assert.equal(submitted.nodes[1].value, 'p')
+    assert.equal(submitted.nodes[2].clicked, 1)
+    const held = loginPage('act', 'u', 'p', '', { allowSubmit: false }, passwordPage)
+    assert.equal(held.value, 'holding')
+    assert.equal(held.nodes[2].clicked, 0)
+    const captchaPage = loginPage('act', 'u', 'p', '', { allowSubmit: true }, {
+      nodes: [account, password, { placeholder: '验证码', name: 'captcha' }, loginButton],
+    })
+    assert.equal(captchaPage.value, 'captcha')
+    assert.equal(captchaPage.nodes[3].clicked, 0)
+    assert.equal(captchaPage.nodes[2].value, '')
+    const verifyPage = {
+      text: '检测到非本机登录，请进行短信验证',
+      nodes: [
+        { placeholder: '请输入验证码' },
+        { tag: 'button', text: '获取验证码' },
+        { tag: 'button', text: '确定' },
+        { tag: 'span', text: '密码登录' },
+      ],
+    }
+    assert.equal(loginPage('probe', '', '', '', {}, verifyPage).value, 'verify')
+    const sent = loginPage('act', 'u', 'p', '', { allowSendCode: true }, verifyPage)
+    assert.equal(sent.value, 'verify-sent')
+    assert.equal(sent.nodes[1].clicked, 1)
+    assert.equal(sent.nodes[2].clicked, 0)
+    assert.equal(sent.nodes[3].clicked, 0)
+    const waitingCode = loginPage('act', 'u', 'p', '', { allowSendCode: false }, verifyPage)
+    assert.equal(waitingCode.value, 'verify')
+    assert.equal(waitingCode.nodes[1].clicked, 0)
+    const applied = loginPage('code', '', '', '123456', {}, verifyPage)
+    assert.equal(applied.value, 'applied')
+    assert.equal(applied.nodes[0].value, '123456')
+    assert.equal(applied.nodes[2].clicked, 1)
+    assert.equal(applied.nodes[1].clicked, 0)
+    const missing = loginPage('code', '', '', '123456', {}, passwordPage)
+    assert.equal(missing.value, 'missing')
+    assert.equal(missing.nodes[0].value, '')
+    const digits = loginPage('code', '', '', '654321', {}, {
+      nodes: [
+        { maxLength: 1 }, { maxLength: 1 }, { maxLength: 1 },
+        { maxLength: 1 }, { maxLength: 1 }, { maxLength: 1 },
+        { tag: 'button', text: '确定' },
+      ],
+    })
+    assert.equal(digits.value, 'applied')
+    assert.deepEqual(digits.nodes.slice(0, 6).map((node) => node.value), ['6', '5', '4', '3', '2', '1'])
+    assert.equal(loginPage('probe', '', '', '', {}, { text: '请拖动滑块完成验证', nodes: [] }).value, 'challenge')
   }
 
   // ── shared mock HTTP upstream ─────────────────────────────────────────
@@ -420,6 +558,14 @@ try {
 
   const testConfig = { dataDir, edgeUserDataDir, disableAutoKeepAlive: true, disableAutoLoginWindow: true }
   apply(h1.ctx, testConfig)
+
+  const noLoginCode = await h1.invoke('/plugins/dsh-meter/login/code', {
+    method: 'POST',
+    query: '?family=mimo',
+    body: { code: '123456' },
+  })
+  assert.equal(noLoginCode.json.status, 'error')
+  assert.ok(noLoginCode.json.message.includes('没有正在进行的登录'))
 
   // ── 1. An expired console cookie is reported, never auto-synced from Edge ──
   const noPortRes = await h1.invoke('/plugins/dsh-meter/login/sync-edge', {

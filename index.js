@@ -24,7 +24,13 @@
  *        DevToolsActivePort (enabled once at edge://inspect/#remote-debugging)
  *        and binds or refreshes the console session without re-logging in.
  *   GET  /plugins/dsh-meter/login/status?family=...
- *        Phase of the running browser-login capture.
+ *        Phase of the running browser-login capture. `needsCode` means the
+ *        page is asking for a verification code the user has to read.
+ *   POST /plugins/dsh-meter/login/code?family=...   { code }
+ *        Types a verification code into the open login page and confirms it.
+ *        The bind dialog collects the code: the browser window is on the
+ *        machine running DeepSeek, which is not always the one in front of
+ *        the user, and Xiaomi asks for the SMS code only after the password.
  *   POST /plugins/dsh-meter/login/cancel?family=...
  *        Stop watching and close the browser this plugin opened.
  *   GET  /plugins/dsh-meter/providers?probe=1&force=1
@@ -1141,19 +1147,25 @@ async function openBrowserPage({ headless, profileDir, url, seedCookies = [], ov
 }
 
 /**
- * Runs inside the login page (via Runtime.evaluate) until the sign-in form
- * has been filled and submitted. Returns one of:
- *   'waiting'   — no sign-in form on the page (yet)
- *   'captcha'   — credentials typed in, but a code only the user can read
- *                 is wanted; the form is left for them
- *   'submitted' — the form was sent
- * The heuristics target both consoles' account pages (a "password sign-in"
- * tab, an account field, a password field, a submit button) without depending
- * on any one version's class names.
+ * Runs inside one login frame (via Runtime.evaluate). `command` is:
+ *   'probe' — no clicks. 'verify' (SMS / identity step), 'captcha' (a code
+ *             box sitting on the password form), 'password', 'password-tab',
+ *             'challenge' (a slider), or 'none'
+ *   'act'   — fill the password form, or click 「获取验证码」 once. Returns
+ *             'waiting' | 'challenge' | 'verify' | 'verify-sent' | 'captcha'
+ *             | 'holding' | 'submitted'
+ *   'code'  — write `code` into the verification box and confirm. Returns
+ *             'applied' | 'filled' | 'missing'
+ * Xiaomi's 「非本机」 SMS step appears only after the password is accepted,
+ * often on a later page, so a probe that only looks at the password form
+ * never sees it. Options: `{ allowSubmit, allowSendCode }`.
  */
-function loginAutofillScript(username, password) {
+function loginPageScript(command, username, password, code, options) {
+  const allowSubmit = options?.allowSubmit !== false
+  const allowSendCode = options?.allowSendCode === true
   const visible = (el) => !!el && el.offsetWidth > 0 && el.offsetHeight > 0 && !el.disabled
-  const pick = (selector) => [...document.querySelectorAll(selector)].find(visible) ?? null
+  const textOf = (el) => String(el?.innerText || el?.textContent || '').replace(/\s+/g, '')
+  const pageText = () => String(document.body?.innerText || document.body?.textContent || '').slice(0, 4000)
   const setValue = (el, value) => {
     const proto = Object.getPrototypeOf(el)
     const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
@@ -1162,14 +1174,103 @@ function loginAutofillScript(username, password) {
     el.dispatchEvent(new Event('input', { bubbles: true }))
     el.dispatchEvent(new Event('change', { bubbles: true }))
   }
-  let passwordInput = pick('input[type=password]')
-  if (passwordInput === null) {
-    const tab = [...document.querySelectorAll('a, button, li, span, div, p')]
-      .find((el) => visible(el) && el.children.length === 0 && /密码登录|账号密码|password sign|sign in with password/i.test(el.textContent || ''))
-    if (tab !== undefined) { tab.click(); return 'waiting' }
+  const pick = (selector) => [...document.querySelectorAll(selector)].find(visible) ?? null
+  const isCodeField = (el) => {
+    const hint = `${el?.id || ''} ${el?.name || ''} ${el?.placeholder || ''} ${el?.getAttribute?.('autocomplete') || ''}`
+    if (/captcha|verify|smscode|ticket|验证码|one-time-code/i.test(hint)) return true
+    const max = el?.maxLength > 0 ? el.maxLength : Number(el?.getAttribute?.('maxlength'))
+    return max === 1
+  }
+  const codeFields = () => [...document.querySelectorAll('#captchaCode, #verifyCode, input[name="captcha"], input[name="captCode"], input[name="verifyCode"], input[name="smsCode"], input[name="ticket"], input[placeholder*="验证码"], input[placeholder*="captcha" i], input[autocomplete="one-time-code"]')].filter(visible)
+  const digitFields = () => [...document.querySelectorAll('input')].filter((el) => {
+    if (!visible(el)) return false
+    const max = el.maxLength > 0 ? el.maxLength : Number(el.getAttribute?.('maxlength'))
+    return max === 1
+  })
+  const findSendButton = () => [...document.querySelectorAll('button, a, [role="button"], span')].find((el) => {
+    if (!visible(el)) return false
+    const text = textOf(el)
+    return text === '获取验证码' || text === '发送验证码'
+  }) ?? null
+  // 「确定」 before 「登录」: an SMS step that still has the password button
+  // in the DOM must confirm the code, not send the password again.
+  const findConfirm = () => {
+    const nodes = [...document.querySelectorAll('button, [role="button"], input[type="submit"], a, #login-button, .btn-primary, .login-btn')]
+    const words = ['确定', '确认', '下一步', '完成', '验证', '提交', '登录', '登入']
+    for (const word of words) {
+      const found = nodes.find((el) => visible(el) && textOf(el) === word)
+      if (found !== undefined) return found
+    }
+    return nodes.find((el) => {
+      if (!visible(el)) return false
+      const text = textOf(el)
+      if (/获取|发送|取消|注册/.test(text)) return false
+      if (el.id === 'login-button') return true
+      const cls = String(el.className || '')
+      return cls.includes('login-btn') || cls.includes('btn-primary')
+    }) ?? null
+  }
+  const passwordTab = () => [...document.querySelectorAll('a, button, li, span, div, p')]
+    .find((el) => visible(el) && el.children.length === 0 && /密码登录|账号密码|password sign|sign in with password/i.test(el.textContent || ''))
+  const pageKind = () => {
+    const codeInput = codeFields()[0] ?? null
+    const digits = digitFields()
+    const digitCode = digits.length >= 4 && digits.length <= 8
+    const passwordInput = pick('input[type=password]')
+    const body = pageText()
+    const send = findSendButton()
+    // A password page that merely mentions SMS ("使用短信验证码登录") is not
+    // the identity step. That step has its own send button, or copy Xiaomi
+    // shows only after the password was accepted.
+    const smsStep = send !== null || /短信验证码已发送|非本机|身份验证/.test(body)
+    if ((codeInput !== null || digitCode) && (passwordInput === null || smsStep)) return 'verify'
+    if (passwordInput !== null && codeInput !== null) return 'captcha'
+    if (passwordInput !== null) return 'password'
+    if (/滑块|拖动滑块|滑动验证/.test(body)) return 'challenge'
+    if (passwordTab() !== undefined) return 'password-tab'
+    return 'none'
+  }
+
+  if (command === 'probe') return pageKind()
+
+  if (command === 'code') {
+    const kind = pageKind()
+    if (kind !== 'verify' && kind !== 'captcha') return 'missing'
+    const fields = codeFields()
+    const digits = digitFields()
+    if (digits.length >= 4 && digits.length <= 8) {
+      const chars = [...String(code)]
+      digits.forEach((el, index) => { if (index < chars.length) setValue(el, chars[index]) })
+    } else if (fields.length > 0) {
+      setValue(fields[0], String(code))
+    } else {
+      return 'missing'
+    }
+    const confirm = findConfirm()
+    if (confirm !== null) confirm.click()
+    return confirm !== null ? 'applied' : 'filled'
+  }
+
+  const kind = pageKind()
+  if (kind === 'none') return 'waiting'
+  if (kind === 'challenge') return 'challenge'
+  if (kind === 'password-tab') {
+    const tab = passwordTab()
+    if (tab !== undefined) tab.click()
     return 'waiting'
   }
-  const userInput = pick('#account, input[name="account"], input[name="username"], input[type="tel"], input[type="text"], input[placeholder*="账号"], input[placeholder*="手机"], input[placeholder*="邮箱"], input[placeholder*="Email" i], input[placeholder*="user" i]')
+  if (kind === 'verify') {
+    if (allowSendCode) {
+      const send = findSendButton()
+      if (send !== null) { send.click(); return 'verify-sent' }
+    }
+    return 'verify'
+  }
+
+  const passwordInput = pick('input[type=password]')
+  if (passwordInput === null) return 'waiting'
+  const userInput = [...document.querySelectorAll('#account, input[name="account"], input[name="username"], input[type="tel"], input[type="text"], input[placeholder*="账号"], input[placeholder*="手机"], input[placeholder*="邮箱"], input[placeholder*="Email" i], input[placeholder*="user" i]')]
+    .find((el) => visible(el) && !isCodeField(el)) ?? null
   if (userInput === null) return 'waiting'
   if (userInput.value !== username) setValue(userInput, username)
   if (passwordInput.value !== password) setValue(passwordInput, password)
@@ -1181,16 +1282,95 @@ function loginAutofillScript(username, password) {
     const text = box.closest('label')?.textContent ?? box.parentElement?.textContent ?? ''
     if (/协议|隐私|agree|terms|privacy/i.test(text)) box.click()
   }
-  const captcha = pick('#captchaCode, input[name="captcha"], input[placeholder*="验证码"], input[placeholder*="captcha" i], input[autocomplete="one-time-code"]')
-  if (captcha !== null) return 'captcha'
-  const submit = pick('#login-button, button[type="submit"], button.login-btn, .btn-primary, input[type="submit"]')
+  if (kind === 'captcha') {
+    const current = codeFields()[0]
+    if (current === undefined || String(current.value || '').trim().length === 0) return 'captcha'
+  }
+  if (!allowSubmit) return 'holding'
+  const submit = findConfirm()
   if (submit === null) return 'waiting'
   submit.click()
   return 'submitted'
 }
 
+function loginPageExpression(command, username, password, code, options) {
+  return `(${loginPageScript.toString()})(${JSON.stringify(command)}, ${JSON.stringify(username ?? '')}, ${JSON.stringify(password ?? '')}, ${JSON.stringify(code ?? '')}, ${JSON.stringify(options ?? {})})`
+}
+
 function loginAutofillExpression(username, password) {
-  return `(${loginAutofillScript.toString()})(${JSON.stringify(username)}, ${JSON.stringify(password)})`
+  return loginPageExpression('act', username, password, '', { allowSubmit: true, allowSendCode: false })
+}
+
+const LOGIN_PROBE_RANK = {
+  verify: 50,
+  captcha: 40,
+  password: 30,
+  'password-tab': 20,
+  challenge: 10,
+  none: 0,
+}
+
+async function evalInFrame(page, contextId, expression) {
+  const params = { expression, returnByValue: true }
+  if (contextId !== null) params.contextId = contextId
+  const result = await page.cdp.send('Runtime.evaluate', params, page.sessionId)
+  if (result?.exceptionDetails) return null
+  return result?.result?.value ?? null
+}
+
+/** Main frame, then child frames (Xiaomi sometimes embeds the account page). */
+async function loginFrameContexts(page) {
+  const contexts = [null]
+  try {
+    const tree = await page.cdp.send('Page.getFrameTree', {}, page.sessionId)
+    const frames = []
+    const walk = (node, isRoot) => {
+      if (!isRoot && node?.frame?.id) frames.push(node.frame.id)
+      for (const child of node?.childFrames ?? []) walk(child, false)
+    }
+    if (tree?.frameTree) walk(tree.frameTree, true)
+    for (const frameId of frames.slice(0, 8)) {
+      try {
+        const world = await page.cdp.send('Page.createIsolatedWorld', {
+          frameId,
+          worldName: 'dsh-meter-login',
+          grantUniveralAccess: true,
+        }, page.sessionId)
+        if (world?.executionContextId !== undefined) contexts.push(world.executionContextId)
+      } catch { /* frame not scriptable yet */ }
+    }
+  } catch { /* frame tree unavailable: the main frame is enough */ }
+  return contexts
+}
+
+/**
+ * Probe every frame, then act only in the one that actually holds the login
+ * step. Acting in every frame would click a stray 「密码登录」 tab on the
+ * console page while the real form sits in another frame.
+ */
+async function driveLoginPage(page, command, username, password, code, options) {
+  const contexts = await loginFrameContexts(page)
+  const probeExpr = loginPageExpression('probe', '', '', '', {})
+  let best = null
+  for (const contextId of contexts) {
+    let value = null
+    try { value = await evalInFrame(page, contextId, probeExpr) } catch { value = null }
+    const rank = LOGIN_PROBE_RANK[value] ?? -1
+    if (best === null || rank > best.rank) best = { contextId, value, rank }
+  }
+  if (command === 'probe') return best?.value ?? 'none'
+  if (command === 'code') {
+    if (best === null || (best.value !== 'verify' && best.value !== 'captcha')) return 'missing'
+  } else if (best === null || best.value === 'none') {
+    return 'waiting'
+  } else if (best.value === 'challenge') {
+    return 'challenge'
+  }
+  try {
+    return await evalInFrame(page, best.contextId, loginPageExpression(command, username, password, code, options ?? {}))
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -1274,9 +1454,22 @@ function loginSnapshot(session) {
     cookieCount: session.cookieCount,
     browserPath: session.browserPath,
     autofill: session.autofill === true,
+    needsCode: session.needsCode === true,
+    codeSent: session.codeSent === true,
+    codeRejected: session.codeRejected === true,
+    codeMissing: session.codeMissing === true,
+    passwordSubmitted: session.passwordSubmitted === true,
+    challenge: session.challenge === true,
     since: session.startedAt,
     updatedAt: session.updatedAt,
   }
+}
+
+/** Quota payload flags while a login page is waiting on a code only the user can read. */
+function loginLiveFields(family) {
+  const live = LOGIN_SESSIONS.get(family)
+  if (live?.needsCode !== true) return {}
+  return { needsCode: true, loginWindow: 'opened' }
 }
 
 async function storeConsoleCookie(credentials, family, cookie) {
@@ -2482,9 +2675,11 @@ export function apply(ctx, config = {}) {
    * the others the parked browser re-landing on the console so its own front
    * end re-runs the sign-in round trip. Only when `silentFailuresBeforeWindow`
    * rounds have failed in a row does a visible login window open, at most
-   * twice an hour, with a stored username + password typed in ahead of time
-   * (MiMo may still ask for an SMS code, which only the user can read). Edge
-   * is never touched here; it stays a manual button.
+   * twice an hour, with a stored username + password typed in ahead of time.
+   * MiMo may still ask for an SMS code after the password (a new device, or
+   * what Xiaomi calls 非本机). The bind dialog asks for that code — the
+   * browser window is on this machine, which is not always the screen the
+   * user is looking at. Edge is never touched here; it stays a manual button.
    */
   async function recoverConsoleSession(family, { allowWindow = true } = {}) {
     // One round per family at a time. Several providers share a console
@@ -2926,6 +3121,7 @@ export function apply(ctx, config = {}) {
     const recoveryFields = {
       ...(recovery.retryAfter > 0 ? { retryAfter: recovery.retryAfter } : {}),
       ...(recovery.window === 'opened' ? { loginWindow: 'opened' } : {}),
+      ...loginLiveFields(family),
     }
     /** What to tell the user about a console session the console rejected. */
     const recoveryMessage = (fallback) => {
@@ -3009,6 +3205,7 @@ export function apply(ctx, config = {}) {
             windows: [],
             ...(recovery.retryAfter > 0 ? { retryAfter: recovery.retryAfter } : {}),
             ...(recovery.window === 'opened' ? { loginWindow: 'opened' } : {}),
+            ...loginLiveFields(family),
           }
           cache.set(cacheKey, { at: Date.now(), ttl: ERROR_TTL_MS, value })
           return { ...value, provider }
@@ -3035,33 +3232,95 @@ export function apply(ctx, config = {}) {
 
   /**
    * Keep typing the stored credentials into whatever sign-in form the page
-   * shows until it has been submitted once, the session binds, is cancelled,
-   * or runs out of time. Runs beside the capture loop; that loop is what
+   * shows until the session binds, is cancelled, or runs out of time. The
+   * password is submitted at most once. Xiaomi then often replaces the form
+   * with an SMS step (非本机 / new device); that step is reported as
+   * `needsCode` so the bind dialog can ask for it, and `pendingCode` is
+   * typed in from there. Runs beside the capture loop; that loop is what
    * decides when we are done.
    */
   async function autofillLogin(session, page, account, deadline) {
-    const expression = loginAutofillExpression(account.username, account.password)
     const active = () => !session.cancelled && (session.phase === 'waiting' || session.phase === 'checking')
     session.autofill = true
+    session.passwordSubmitted = false
+    session.codeSent = false
+    session.needsCode = false
+    session.codeRejected = false
+    session.codeMissing = false
+    session.challenge = false
+    session.codeAppliedAt = 0
+    session.pendingCode = null
     session.message = '已打开登录窗口，正在自动填写账号密码…'
     session.updatedAt = Date.now()
+    const say = (message) => {
+      if (session.message === message) return
+      session.message = message
+      session.updatedAt = Date.now()
+    }
     while (Date.now() < deadline && active()) {
+      if (typeof session.pendingCode === 'string' && session.pendingCode.length > 0) {
+        const pending = session.pendingCode
+        session.pendingCode = null
+        let applied = null
+        try {
+          applied = await driveLoginPage(page, 'code', account.username, account.password, pending, {})
+        } catch { applied = null }
+        session.needsCode = true
+        session.codeRejected = false
+        session.codeMissing = applied !== 'applied' && applied !== 'filled'
+        if (applied === 'applied' || applied === 'filled') {
+          session.codeAppliedAt = Date.now()
+          if (applied === 'applied') session.passwordSubmitted = true
+          say('已提交验证码，正在验证…')
+        } else {
+          say('没有找到验证码输入框，请再试一次')
+        }
+        session.updatedAt = Date.now()
+        await new Promise((resolve) => setTimeout(resolve, 1_500))
+        continue
+      }
       let value = null
       try {
-        const result = await page.cdp.send('Runtime.evaluate', { expression, returnByValue: true }, page.sessionId)
-        value = result?.result?.value ?? null
-      } catch {
-        value = null
+        value = await driveLoginPage(page, 'act', account.username, account.password, '', {
+          allowSubmit: session.passwordSubmitted !== true,
+          allowSendCode: session.codeSent !== true,
+        })
+      } catch { value = null }
+      if (value === null) {
+        await new Promise((resolve) => setTimeout(resolve, 1_500))
+        continue
       }
-      const message = value === 'submitted'
-        ? '已自动提交账号密码；如果页面要求验证码，请在窗口里完成后等待自动绑定…'
-        : value === 'captcha'
-          ? '已自动填写账号密码，请在窗口里输入验证码…'
-          : '已打开登录窗口，正在自动填写账号密码…'
-      if (session.message !== message) { session.message = message; session.updatedAt = Date.now() }
-      // The form has been sent once. From here the page is the user's: a
-      // rejected password must not be resubmitted until the account locks.
-      if (value === 'submitted') return
+      if (value === 'submitted') session.passwordSubmitted = true
+      if (value === 'verify-sent') {
+        session.codeSent = true
+        session.codeAppliedAt = 0
+      }
+      // A slider replaced the SMS button. Allow one more send after it clears.
+      if (value === 'challenge') session.codeSent = false
+      const asking = value === 'verify' || value === 'verify-sent' || value === 'captcha'
+      if (asking) {
+        session.needsCode = true
+        session.codeMissing = false
+        const age = session.codeAppliedAt > 0 ? Date.now() - session.codeAppliedAt : 0
+        session.codeRejected = session.codeAppliedAt > 0 && age > 4_000
+      } else if (value === 'submitted' || value === 'holding' || value === 'challenge') {
+        session.needsCode = false
+        session.codeRejected = false
+      }
+      session.challenge = value === 'challenge'
+      const message = session.needsCode && session.codeRejected
+        ? '验证码未通过，请再输入一次'
+        : value === 'verify-sent'
+          ? '已向绑定手机发送验证码，请在绑定窗口里输入'
+          : session.needsCode
+            ? '小米要求验证码（非本机或新设备），请在绑定窗口里输入'
+            : value === 'challenge'
+              ? '登录页出现了滑块。请在运行 DeepSeek 的那台电脑上的浏览器窗口里完成；若接着要短信验证码，绑定窗口会出现输入框'
+              : session.passwordSubmitted
+                ? '已提交账号密码，正在等待登录结果…'
+                : '已打开登录窗口，正在自动填写账号密码…'
+      say(message)
+      session.updatedAt = Date.now()
       await new Promise((resolve) => setTimeout(resolve, 1_500))
     }
   }
@@ -3199,6 +3458,14 @@ export function apply(ctx, config = {}) {
       skipHeadless,
       autofillAccount: autofill,
       autofill: false,
+      needsCode: false,
+      codeSent: false,
+      codeRejected: false,
+      codeMissing: false,
+      passwordSubmitted: false,
+      challenge: false,
+      pendingCode: null,
+      codeAppliedAt: 0,
     }
     LOGIN_SESSIONS.set(family, session)
     // The parked browser holds this profile; release it before launching again.
@@ -3608,6 +3875,43 @@ document.getElementById('save').onclick = async () => {
 
     ctx.effect(() => webCtx.webServer.register({
       kind: 'exact',
+      path: `${ROUTE_PREFIX}/login/code`,
+      handler: async (req, res) => {
+        try {
+          if (req.method !== 'POST') return json(res, 405, { error: 'method not allowed' })
+          if (!sameOrigin(req)) return json(res, 403, { error: 'cross-site request refused' })
+          const url = new URL(req.url ?? '/', 'http://localhost')
+          const family = url.searchParams.get('family') ?? ''
+          if (LOGIN_TARGETS[family] === undefined) return json(res, 400, { status: 'error', message: 'login supports the stepfun / mimo families only' })
+          const session = LOGIN_SESSIONS.get(family)
+          if (session === undefined || (session.phase !== 'starting' && session.phase !== 'checking' && session.phase !== 'waiting')) {
+            return json(res, 200, { status: 'error', message: '没有正在进行的登录' })
+          }
+          let body = null
+          try {
+            body = await readJsonBody(req)
+          } catch {
+            return json(res, 400, { status: 'error', message: 'invalid JSON body' })
+          }
+          const code = String(body?.code ?? '').trim()
+          if (!/^[0-9A-Za-z]{4,8}$/.test(code)) {
+            return json(res, 400, { status: 'error', message: '验证码应为 4–8 位' })
+          }
+          session.pendingCode = code
+          session.codeRejected = false
+          session.codeMissing = false
+          session.needsCode = true
+          session.message = '正在提交验证码…'
+          session.updatedAt = Date.now()
+          return json(res, 200, { status: 'ok' })
+        } catch (error) {
+          return json(res, 500, { status: 'error', message: String(error?.message ?? error) })
+        }
+      },
+    }))
+
+    ctx.effect(() => webCtx.webServer.register({
+      kind: 'exact',
       path: `${ROUTE_PREFIX}/login/cancel`,
       handler: async (req, res) => {
         const url = new URL(req.url ?? '/', 'http://localhost')
@@ -3827,6 +4131,8 @@ export const internals = {
   stepfunPasswordLogin,
   maskAccount,
   mimoCookieUsable,
+  loginPageScript,
+  loginPageExpression,
   loginAutofillExpression,
   createPipeClient,
 }

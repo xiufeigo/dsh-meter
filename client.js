@@ -82,7 +82,7 @@ window.__ModuleLoader__.load({
         copyConsole: 'Copy console link',
         copied: 'Link copied ✓',
         autoLogin: 'Open browser & bind automatically',
-        autoLoginHint: 'Opens the console sign-in page in the badge’s own browser profile (a saved username & password is typed in for you) and binds as soon as you are signed in. Later, an expiring session is renewed silently first; this window only comes back when that fails.',
+        autoLoginHint: 'Opens the console sign-in page in the badge’s own browser profile (a saved username & password is typed in for you) and binds as soon as you are signed in. If a verification code is required, the box appears here. Later, an expiring session is renewed silently first; this window only comes back when that fails.',
         autoChecking: 'Checking the saved sign-in…',
         autoWaiting: 'Waiting for you to sign in in the opened browser…',
         autoVerifying: 'Verifying the console sign-in…',
@@ -127,7 +127,21 @@ window.__ModuleLoader__.load({
         waitingLogin: 'Signing in…',
         accountTitle: 'Username & password',
         accountHintHttp: 'The badge signs in through the console API and renews the session itself before it expires — no browser, no Edge.',
-        accountHintAutofill: 'Typed into the login window for you. A new device may still be asked for a verification code — only you can read it; afterwards the profile stays signed in.',
+        accountHintAutofill: 'Save & sign in opens the login window and fills the password. A new device still needs a verification code — type it in this window. The browser opens on the machine running DeepSeek, which may not be the one in front of you.',
+        accountSavedStarting: 'Saved ✓ {username} — signing in…',
+        codeTitle: 'Verification code',
+        codeHint: 'Xiaomi treats this sign-in as a new device. The code goes to the bound phone — type it here. The browser window is on the machine running DeepSeek. If no SMS arrives, that window is probably showing a slider that has to be completed there.',
+        codePlaceholder: 'SMS code',
+        codeSubmit: 'Submit code',
+        codeInvalid: 'Enter the 4–8 character code',
+        codeSentNote: '“Send code” was clicked. Check your phone.',
+        codeWaiting: 'A verification code is required. Type it below.',
+        codeChecking: 'Checking the code…',
+        codePending: 'Password submitted. If Xiaomi asks for a code, the box appears here.',
+        codeRejected: 'That code was rejected. Type it again.',
+        codeMissing: 'The code box is not on the login page yet. Wait for the SMS step, then try again.',
+        codeChallenge: 'The login page is showing a slider. Finish it in the browser on the machine running DeepSeek. If an SMS code follows, the box appears here.',
+        needCode: 'Code',
         accountUsername: 'Username (phone / email)',
         accountPassword: 'Password',
         accountSave: 'Save & sign in',
@@ -180,7 +194,7 @@ window.__ModuleLoader__.load({
         copyConsole: '复制控制台地址',
         copied: '地址已复制 ✓',
         autoLogin: '浏览器登录并自动绑定',
-        autoLoginHint: '会用插件自己的浏览器配置打开控制台登录页（配置了账号密码会自动填好），登录后自动绑定。之后会话过期会先静默续期，续不上才会再弹这个窗口。',
+        autoLoginHint: '会用插件自己的浏览器配置打开控制台登录页（配置了账号密码会自动填好），登录后自动绑定。小米若要求短信验证码，输入框会出现在这个窗口里。之后会话过期会先静默续期，续不上才会再弹这个窗口。',
         autoChecking: '正在检查已保存的登录状态…',
         autoWaiting: '已打开浏览器，请在里面完成登录，完成后会自动绑定…',
         autoVerifying: '正在校验控制台登录状态…',
@@ -225,7 +239,21 @@ window.__ModuleLoader__.load({
         waitingLogin: '登录中…',
         accountTitle: '账号密码登录',
         accountHintHttp: '填好后徽章直接通过接口登录，token 到期前自动续期——不用浏览器，也不用 Edge。',
-        accountHintAutofill: '登录窗口弹出时会自动填好账号密码。首次登录或触发风控时仍需你在窗口里输入验证码；之后这个配置会保持登录。',
+        accountHintAutofill: '点「保存并登录」会打开登录窗口并自动填好账号密码。小米若把这次登录判成非本机，短信验证码会出现在这个窗口里，不用去找弹出的浏览器。',
+        accountSavedStarting: '已保存 ✓ {username}，正在登录…',
+        codeTitle: '输入验证码',
+        codeHint: '这次登录被判成非本机（或新设备）。验证码发到绑定手机，填在这里即可；弹出的浏览器在运行 DeepSeek 的那台机器上。若手机没收到短信，多半是那个窗口里还有滑块，得到那台机器上滑一下。',
+        codePlaceholder: '短信验证码',
+        codeSubmit: '提交验证码',
+        codeInvalid: '请输入 4–8 位验证码',
+        codeSentNote: '已点击「获取验证码」，请查收短信。',
+        codeWaiting: '小米要求短信验证码，请填在下面。',
+        codeChecking: '正在验证…',
+        codePending: '已提交账号密码。若小米要求验证码，输入框会出现在这里。',
+        codeRejected: '验证码未通过，请再输入一次。',
+        codeMissing: '登录页上还没有验证码框。等短信那一步出来后再填一次。',
+        codeChallenge: '登录页出现了滑块。请在运行 DeepSeek 的那台电脑上的浏览器窗口里完成；若接着要短信验证码，输入框会出现在这里。',
+        needCode: '验证码',
         accountUsername: '账号（手机号 / 邮箱）',
         accountPassword: '密码',
         accountSave: '保存并登录',
@@ -276,8 +304,9 @@ window.__ModuleLoader__.load({
         title: '小米 MiMo',
         loginUrl: 'https://platform.xiaomimimo.com/console/plan-manage',
         placeholder: 'api-platform_serviceToken=…; userId=…; …',
-        // `autofill`: credentials are typed into the login window; a code
-        // may still be required on a new device.
+        // `autofill`: credentials are typed into the login window. A new
+        // device (Xiaomi calls this 非本机) still needs an SMS code, and the
+        // box for it is in this dialog — the browser window is on the host.
         accountMode: 'autofill',
       },
     ]
@@ -386,6 +415,8 @@ window.__ModuleLoader__.load({
 .qm-sec{font-weight:600;margin-top:4px}
 .qm-mini{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
 .qm-login{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);
+  border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.qm-code{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--dsw-alias-state-warn-primary);
   border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
 .qm-select{flex:1;min-width:160px;max-width:100%;border:1px solid var(--dsw-alias-border-l1);border-radius:6px;
   padding:5px 8px;font:inherit;font-size:12px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
@@ -727,6 +758,14 @@ window.__ModuleLoader__.load({
       return String(state?.message ?? '')
     }
 
+    /** The line under the button. The button itself stays on the short phase label. */
+    function loginDetailText (state, t) {
+      if (state?.needsCode === true) return state.codeRejected === true ? t('codeRejected') : t('codeWaiting')
+      if (state?.challenge === true) return t('codeChallenge')
+      if (state?.passwordSubmitted === true && (state.phase === 'waiting' || state.phase === 'checking')) return t('codePending')
+      return null
+    }
+
     /**
      * Drive the Host half's browser-login capture: start it, then poll its
      * phase until it binds or stops. The browser is opened by the Host, so the
@@ -760,6 +799,30 @@ window.__ModuleLoader__.load({
           })
           .catch(() => { timerRef.current = window.setTimeout(poll, 2500) })
       }, [plan.family, onBound])
+      // A login started elsewhere (Save & sign in, or a recovery window) is
+      // already running when this dialog opens. Attach to it so the code box
+      // shows up without a second click.
+      React.useEffect(() => {
+        let alive = true
+        fetch(`${LOGIN_URL}/status?family=${encodeURIComponent(plan.family)}`, {
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+        })
+          .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+          .then((data) => {
+            if (!alive) return
+            const phase = data?.phase
+            const running = phase === 'starting' || phase === 'checking' || phase === 'waiting' || phase === 'verifying'
+            if (!running) return
+            setState((prev) => {
+              if (prev?.phase && prev.phase !== 'idle' && (prev.updatedAt ?? 0) > (data.updatedAt ?? 0)) return prev
+              return data
+            })
+            timerRef.current = window.setTimeout(poll, 900)
+          })
+          .catch(() => {})
+        return () => { alive = false }
+      }, [plan.family, poll])
       const start = React.useCallback(() => {
         stopPolling()
         setState({ phase: 'starting' })
@@ -789,9 +852,12 @@ window.__ModuleLoader__.load({
      * started from the settings page (or left running after the modal closed)
      * still flips the badge from 🔒 to real numbers.
      */
-    function useLoginWatch (family, active, onBound) {
+    function useLoginWatch (family, active, onBound, onUpdate) {
       React.useEffect(() => {
-        if (active !== true || typeof family !== 'string') return undefined
+        if (active !== true || typeof family !== 'string') {
+          onUpdate?.(null)
+          return undefined
+        }
         let alive = true
         let timer = 0
         const tick = () => {
@@ -802,10 +868,10 @@ window.__ModuleLoader__.load({
             .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
             .then((data) => {
               if (!alive) return
-              if (data.phase === 'bound') { onBound(); return }
-              if (data.phase === 'starting' || data.phase === 'checking' || data.phase === 'waiting' || data.phase === 'verifying') {
-                timer = window.setTimeout(tick, 4000)
-              }
+              if (data.phase === 'bound') { onUpdate?.(null); onBound(); return }
+              const running = data.phase === 'starting' || data.phase === 'checking' || data.phase === 'waiting' || data.phase === 'verifying'
+              onUpdate?.(running ? data : null)
+              if (running) timer = window.setTimeout(tick, 4000)
             })
             .catch(() => { if (alive) timer = window.setTimeout(tick, 8000) })
         }
@@ -814,17 +880,18 @@ window.__ModuleLoader__.load({
           alive = false
           if (timer !== 0) window.clearTimeout(timer)
         }
-      }, [family, active, onBound])
+      }, [family, active, onBound, onUpdate])
     }
 
     // ── account (username + password) ───────────────────────────────────
 
     /**
      * Username + password for a console family. StepFun is signed in over
-     * HTTP the moment it is saved; MiMo keeps the pair for the login window
-     * to type in. The password is sent once and never read back.
+     * HTTP the moment it is saved. MiMo stores the pair and immediately
+     * opens the login window; a later SMS code is typed into this dialog.
+     * The password is sent once and never read back.
      */
-    function AccountForm ({ plan, t, onBound }) {
+    function AccountForm ({ plan, t, onBound, onStartLogin }) {
       const [state, setState] = React.useState({ loaded: false, configured: false, usernameMasked: null })
       const [open, setOpen] = React.useState(false)
       const [username, setUsername] = React.useState('')
@@ -867,10 +934,15 @@ window.__ModuleLoader__.load({
               setOpen(false)
               setMessage({
                 kind: 'ok',
-                text: data.bound === true ? t('accountBound') : t('accountSaved', { username: data.usernameMasked ?? '' }),
+                text: data.bound === true
+                  ? t('accountBound')
+                  : plan.accountMode === 'autofill'
+                    ? t('accountSavedStarting', { username: data.usernameMasked ?? '' })
+                    : t('accountSaved', { username: data.usernameMasked ?? '' }),
               })
               report('account-saved', `${plan.family} bound=${data.bound === true}`)
               if (data.bound === true) onBound()
+              else if (plan.accountMode === 'autofill' && typeof onStartLogin === 'function') onStartLogin()
             } else {
               setMessage({ kind: 'error', text: String(data.message ?? t('autoFailed')) })
             }
@@ -966,13 +1038,28 @@ window.__ModuleLoader__.load({
       const [manual, setManual] = React.useState(false)
       const [edgeSync, setEdgeSync] = React.useState({ busy: false, okBrowser: null, error: null })
       const [edgeCopied, setEdgeCopied] = React.useState(false)
+      const [code, setCode] = React.useState('')
+      const [codeBusy, setCodeBusy] = React.useState(false)
+      const [codeError, setCodeError] = React.useState(null)
+      const [codeQueued, setCodeQueued] = React.useState(false)
       const ref = React.useRef(null)
+      const codeRef = React.useRef(null)
       const login = useLoginFlow(plan, t, onBound)
+      const codeOpen = login.state.needsCode === true
+        || (login.state.passwordSubmitted === true && (login.state.phase === 'waiting' || login.state.phase === 'checking'))
 
       React.useEffect(() => {
         if (autoFocus !== true || manual) return
         ref.current?.focus()
       }, [autoFocus, manual])
+
+      React.useEffect(() => {
+        if (codeOpen) codeRef.current?.focus()
+      }, [codeOpen])
+
+      React.useEffect(() => {
+        if (login.state.codeRejected === true || login.state.codeMissing === true || !codeOpen) setCodeQueued(false)
+      }, [login.state.codeRejected, login.state.codeMissing, codeOpen])
 
       const save = () => {
         const value = cookie.trim()
@@ -1037,7 +1124,70 @@ window.__ModuleLoader__.load({
 
       const loginPhase = login.state.phase
       const loginActive = loginPhase === 'starting' || loginPhase === 'checking' || loginPhase === 'waiting' || loginPhase === 'verifying'
-      const loginTone = loginPhase === 'bound' ? 'qm-ok' : loginPhase === 'timeout' || loginPhase === 'error' ? 'qm-error' : 'qm-mini'
+      const loginTone = login.state.codeRejected === true || loginPhase === 'timeout' || loginPhase === 'error'
+        ? 'qm-error'
+        : loginPhase === 'bound' ? 'qm-ok' : 'qm-mini'
+      const loginDetail = loginDetailText(login.state, t)
+
+      const submitCode = () => {
+        const value = code.trim()
+        if (!/^[0-9A-Za-z]{4,8}$/.test(value)) { setCodeError(t('codeInvalid')); return }
+        setCodeBusy(true)
+        setCodeError(null)
+        fetch(`${LOGIN_URL}/code?family=${encodeURIComponent(plan.family)}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ code: value }),
+        })
+          .then((response) => response.json())
+          .then((data) => {
+            if (data.status === 'ok') {
+              setCode('')
+              setCodeQueued(true)
+              report('login-code', plan.family)
+            } else {
+              setCodeError(String(data.message ?? t('autoFailed')))
+            }
+          })
+          .catch((error) => setCodeError(String(error?.message ?? error)))
+          .finally(() => setCodeBusy(false))
+      }
+
+      const codeBox = codeOpen
+        ? h('div', { className: 'qm-code' },
+            h('div', { className: 'qm-note' }, t('codeTitle')),
+            h('div', { className: 'qm-mini' }, login.state.needsCode === true ? t('codeHint') : t('codePending')),
+            login.state.codeSent === true ? h('div', { className: 'qm-mini' }, t('codeSentNote')) : null,
+            codeQueued && login.state.codeRejected !== true && login.state.codeMissing !== true
+              ? h('div', { className: 'qm-mini' }, t('codeChecking'))
+              : null,
+            login.state.codeRejected === true && !codeBusy ? h('div', { className: 'qm-error' }, t('codeRejected')) : null,
+            login.state.codeMissing === true && !codeBusy ? h('div', { className: 'qm-error' }, t('codeMissing')) : null,
+            h('div', { className: 'qm-btnrow' },
+              h('input', {
+                ref: codeRef,
+                className: 'qm-input',
+                type: 'text',
+                inputMode: 'numeric',
+                autoComplete: 'one-time-code',
+                maxLength: 8,
+                spellCheck: false,
+                value: code,
+                placeholder: t('codePlaceholder'),
+                onChange: (event) => { setCode(event.target.value); setCodeError(null) },
+                onKeyDown: (event) => { if (event.key === 'Enter') { event.preventDefault(); submitCode() } },
+              }),
+              h('button', {
+                type: 'button',
+                className: 'qm-btn qm-primary',
+                disabled: codeBusy,
+                onClick: submitCode,
+              }, codeBusy ? t('loading') : t('codeSubmit')),
+            ),
+            typeof codeError === 'string' ? h('div', { className: 'qm-error' }, codeError) : null,
+          )
+        : null
 
       const manualBlock = manual
         ? h(React.Fragment, null,
@@ -1067,7 +1217,8 @@ window.__ModuleLoader__.load({
         : null
 
       return h(React.Fragment, null,
-        h(AccountForm, { plan, t, onBound }),
+        h(AccountForm, { plan, t, onBound, onStartLogin: login.start }),
+        codeBox,
         h('div', { className: 'qm-login' },
           h('div', { className: 'qm-mini' }, t('autoLoginHint')),
           h('div', { className: 'qm-btnrow' },
@@ -1090,7 +1241,7 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'qm-link', onClick: copyEdgeUrl }, edgeCopied ? t('copied') : t('copyEdgeUrl')),
           ),
           loginPhase !== 'idle'
-            ? h('div', { className: loginTone }, login.phaseText)
+            ? h('div', { className: loginTone }, loginDetail ?? login.phaseText)
             : null,
           login.state?.lastError !== null && login.state?.lastError !== undefined && loginPhase !== 'bound'
             ? h('div', { className: 'qm-note' }, `控制台返回：${login.state.lastError}`)
@@ -1159,6 +1310,7 @@ window.__ModuleLoader__.load({
         ? null
         : `${QUOTA_URL}?provider=${encodeURIComponent(provider)}${model === undefined ? '' : `&model=${encodeURIComponent(model)}`}`
       const data = useJson(url, tick)
+      const [loginLive, setLoginLive] = React.useState(null)
 
       React.useEffect(() => {
         if (provider === undefined) return
@@ -1182,16 +1334,21 @@ window.__ModuleLoader__.load({
         return () => window.clearInterval(timer)
       }, [])
 
-      React.useEffect(() => { setOpen(false); setBindFamily(null) }, [provider])
+      React.useEffect(() => { setOpen(false); setBindFamily(null); setLoginLive(null) }, [provider])
 
       const close = React.useCallback(() => setOpen(false), [])
       const refresh = React.useCallback(() => setTick((n) => n + 1), [])
+      const onLoginLive = React.useCallback((snapshot) => {
+        const running = snapshot?.phase === 'starting' || snapshot?.phase === 'checking' || snapshot?.phase === 'waiting' || snapshot?.phase === 'verifying'
+        setLoginLive(running ? snapshot : null)
+      }, [])
       useDismiss(open, triggerRef, panelRef, close)
       useDockTrailingOrder(rootRef)
       useLoginWatch(
         typeof data.setupFamily === 'string' ? data.setupFamily : null,
         data.status === 'no-credential',
         refresh,
+        onLoginLive,
       )
 
       if (provider === undefined || data.status === 'unsupported') {
@@ -1241,18 +1398,23 @@ window.__ModuleLoader__.load({
         const plan = CONSOLE_PLANS.find((candidate) => candidate.family === family)
         // The Host opened a login window on the user's desktop: the badge
         // watches that session and flips to numbers once it binds.
-        const windowOpen = data.loginWindow === 'opened' && plan !== undefined
+        const windowOpen = (data.loginWindow === 'opened' || loginLive?.needsCode === true) && plan !== undefined
+        const askingCode = (loginLive?.needsCode === true || data.needsCode === true) && plan !== undefined
         trigger = h('button', {
           ref: triggerRef,
           type: 'button',
           className: 'qm-trigger',
-          title: String(data.message ?? t('notBound')),
+          title: askingCode
+            ? t('codeHint')
+            : loginLive?.challenge === true
+              ? t('codeChallenge')
+              : String(data.message ?? t('notBound')),
           onClick: () => { if (plan !== undefined) setBindFamily(family); else setOpen(true) },
         },
         h(RingMark, { percent: 0, tone: '' }),
         h('span', null, plan === undefined
           ? `🔒 ${t('notConnected')}`
-          : windowOpen ? `⏳ ${t('waitingLogin')}` : `🔒 ${t('bind')}`))
+          : askingCode ? `✉ ${t('needCode')}` : windowOpen ? `⏳ ${t('waitingLogin')}` : `🔒 ${t('bind')}`))
       } else if (data.status === 'error') {
         trigger = h('button', {
           ref: triggerRef,

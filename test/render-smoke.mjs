@@ -494,9 +494,22 @@ notes.push(`[login-window-zh] ${text.trim()}`)
 if (!text.includes('登录中…')) problems.push(`login window: expected ⏳ 登录中…, got "${text.trim()}"`)
 if (text.includes('绑定')) problems.push('login window: must not ask the user to bind while the window is open')
 
+tree = renderCell('conversation.composer.dock', {
+  useProjection: selectionOf('xiaomi-token-plan-cn', 'mimo-v2.6-flash'),
+  t,
+}, [false, null, 0, {
+  status: 'no-credential', expired: true, family: 'mimo', providerLabel: 'MiMo',
+  setupFamily: 'mimo', loginWindow: 'opened', needsCode: true,
+  message: '小米要求验证码（非本机或新设备），请在绑定窗口里输入', windows: [],
+}])
+text = toText(tree)
+notes.push(`[login-code-zh] ${text.trim()}`)
+if (!text.includes('验证码')) problems.push(`needsCode: expected the badge to ask for 验证码, got "${text.trim()}"`)
+if (text.includes('绑定')) problems.push('needsCode: must not ask the user to bind while a code is required')
+
 // Settings carries the username & password block for both consoles.
 for (const [label, expanded, expected] of [
-  ['zh', settingsExpandedZh, ['账号密码登录', '不用浏览器，也不用 Edge', '仍需你在窗口里输入验证码']],
+  ['zh', settingsExpandedZh, ['账号密码登录', '不用浏览器，也不用 Edge', '短信验证码会出现在这个窗口里']],
   ['en', settingsExpandedEn, ['Username & password', 'no browser, no Edge', 'verification code']],
 ]) {
   for (const needle of expected) {
