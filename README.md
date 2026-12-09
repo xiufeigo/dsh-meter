@@ -36,6 +36,7 @@
 | **MiniMax** | `token_plan/remains` | 否，复用已有 API Key |
 | **Kimi** | `coding/v1/usages` | 否，复用已有 API Key |
 | **OpenCode Go** | `zen/go/v1/usage` | 否，复用已有 API Key |
+| **Command Code** | `v1/billing/credits`（+ `subscriptions` / `usage/summary`） | 否，复用已有 API Key |
 | **DeepSeek 账号** | DSH 账号钱包余额（`deepseekAccount.getBalance`） | 否，复用已登录的 DSH 账号 |
 | **DeepSeek** | `GET /user/balance` | 否，复用已有 API Key |
 | **StepFun** | 控制台 `QueryStepPlanRateLimit` | 是，账号密码登录（纯接口，自动续期）或浏览器登录一次 |
@@ -44,6 +45,37 @@
 | **New API / One API** | 自建网关 `/api/usage/token` 与 `/v1/dashboard/billing/*` | 否，复用该 provider 自己的 API Key |
 
 小米的几个通道都能识别：`xiaomi`、`xiaomi-token-plan-cn`、`xiaomi-token-plan-ams`、`xiaomi-token-plan-sgp`、以及走 OpenCode Go 转发但模型名是 `mimo-*` 的情况。
+
+### Command Code（复用 API Key，无窗口百分比的那部分要注意）
+
+Command Code 的订阅同时按三种方式计量，插件全都读出来：
+| 行 | 含义 | 来源 |
+|---|---|---|
+| **滚动 `5h`** | 5 小时滚动窗口已用百分比 + 重置时刻 | `windowLimits.fiveHour`（`used/cap`，`resetAt` 是**毫秒**时间戳） |
+| **周 `7d`** | 每周滚动窗口已用百分比 + 重置时刻 | `windowLimits.weekly` |
+| **月 `30d`** | 本月 credits 用量百分比，并同时显示**还剩多少钱**（如 `$44.94 · 52%`） | `credits.monthlyCredits` + `usage/summary.totalCredits` |
+| **套餐 `plan`** | 套餐名（Go / GOAT / Pro / Max / Teams Pro） | `billing/subscriptions.planId` |
+
+两个容易踩的坑，插件里都是按实测数据的口径处理：
+
+- `monthlyCredits` 是**本月还剩多少**，不是总额。套餐的真实额度只等于「本账期已花 + 还剩」——官方套餐页写的是「up to」上限，各家账号并不一样（实测一个 GOAT 账号本账期合计 86.19，而不是表里的 70），所以百分比的**分母用实测总和**，只在拿不到 `usage/summary` 时才退回 CLI 内置的套餐表。
+- `windowLimits.*.resetAt` 是**毫秒**时间戳（`0` 表示窗口还没开始）。`resetAt` 已经过去说明窗口已经翻篇，服务端只是还没被再次询问，此时按 0% 算而不是按旧的 `used` 报满。
+
+其它口径：  `used` / `cap` 的单位是 credits（≈ 美元用量），不是请求数；`windowLimits.limited === false` 表示这个 key 的套餐根本没有滚动窗口（免费 / 按量），不是窗口用满。
+
+接口前缀 `/v1/*` 是当前 CLI 的写法，`/alpha/*` 是同一个处理器的旧拼写；插件先打 `/v1/*`，只有 404 才回退到 `/alpha/*`。baseURL 指向 `…/provider/v1` 的模型通道会自动收敛到同一个 origin。
+
+#### 怎么认出这个 provider
+
+**Command Code 不在 DSH 自带的 provider 目录里**——`commandcode` 这个 provider 是自己在「设置 → 模型」里加的，id 叫什么完全由自己定（`cc`、`cc-ams`、`my-relay` 都行），所以**不能按名字判断**。插件按下面的顺序认：
+
+1. **`baseURL` 的主机名**（主判据）：`commandcode.ai` 本身或其子域（含 `staging-api.commandcode.ai`），协议可省略。这一条足以覆盖 id 被改成任意名字的情况。
+2. **`apiKeyEnv`**：当 `baseURL` 不是任何已知厂商的地址（比如套了一层自建中转）时，credential 名以 `COMMANDCODE` 开头就认作 Command Code。
+3. **provider id**：仅当 `baseURL` 为空或无法归到别家时兜底；如果 `baseURL` 明确属于另一家官方厂商（如 `api.openai.com`、`api.deepseek.com`），则**不会**被认成 Command Code。
+
+账单接口的 origin 也据此收敛：只有 `baseURL` 确实是 `commandcode.ai` 时才复用它，套了中转就回到 `https://api.commandcode.ai`；需要自建部署地址时用 `COMMANDCODE_BASE_URL` 覆盖。
+
+<img src="./docs/commandcode-panel.png" width="360" alt="Command Code 额度面板" />
 
 两条 DeepSeek 官方通道都是**按余额计量**（预充值 / 赠送额度），没有「滚动 / 周」这类百分比窗口，所以徽章显示的是剩余金额（如 `¥58.04`）而不是圆环百分比；`DeepSeek 账号` 走 DSH 已登录的账号，`DeepSeek` 走模型设置里的 `DEEPSEEK_API_KEY`。
 
@@ -101,7 +133,7 @@ dsh plugin --profile desktop add "github:xiufeigo/dsh-meter"
 
 ### API Key 类：开箱即用
 
-MiniMax / Kimi / OpenCode Go / DeepSeek 直接复用「设置 → 模型」里已经配好的 API Key，装完就能看到数字。
+MiniMax / Kimi / OpenCode Go / Command Code / DeepSeek 直接复用「设置 → 模型」里已经配好的 API Key，装完就能看到数字。
 
 **DeepSeek 账号**则复用 DSH「设置 → 账号」里已登录的账号：插件通过 DSH 的账号服务读取钱包余额，自己**不接触**账号令牌；没登录时徽章显示 `🔒 未连接`，登录后刷新即可。
 
@@ -202,6 +234,10 @@ MiniMax / Kimi / OpenCode Go / DeepSeek 直接复用「设置 → 模型」里�
 - **DeepSeek 官方**：`deepseek-account` 走 DSH 的 `deepseekAccount.getBalance()`（账号令牌不经过插件），
   `deepseek-official` 走开放平台 `GET /user/balance`（`DEEPSEEK_API_KEY`）；两者都只有金额、没有百分比，
   所以只返回文本行，界面不画圆环。
+- **Command Code**：只读 `/v1/billing/credits`、`/v1/billing/subscriptions`、`/v1/usage/summary` 三个 GET，
+  key 以 `Authorization: Bearer` 发出，其余请求头按 CLI 的线上格式带上（`User-Agent: cli`、
+  `x-command-code-version`、`x-cli-environment: production`）。三个请求里只有 credits 是必需的：
+  订阅行没了就少个套餐名，用量汇总没了月额度就退回 CLI 内置套餐表。
 - 界面侧只用 `react` / `react-dom`（DSH 的 module seed），**零第三方依赖、无构建步骤**。
 
 ## 开发
@@ -228,7 +264,7 @@ dsh plugin --profile desktop add "C:\path\to\dsh-meter"
 |---|---|
 | `GET /plugins/dsh-meter/status` | 客户端是否装载、provider 路由、凭据状态、客户端日志 |
 | `GET /plugins/dsh-meter/providers?probe=1` | 列出所有 provider 及其自动识别 / 手动绑定状态 |
-| `GET /plugins/dsh-meter/raw?family=...` | 各套餐的原始用量响应（不含密钥） |
+| `GET /plugins/dsh-meter/raw?family=...` | 各套餐的原始用量响应（不含密钥）；`family=commandcode` 返回 credits + subscription |
 | `GET /plugins/dsh-meter/hmr` | 让客户端模块重新装载，免刷新 |
 | `GET /plugins/dsh-meter/keepalive?family=...` | 手动启停后台保活浏览器 |
 | `GET /plugins/dsh-meter/account?family=...` | 该套餐是否配了账号密码（只返回脱敏账号，不含密码） |
@@ -241,6 +277,7 @@ dsh plugin --profile desktop add "C:\path\to\dsh-meter"
 - 小米首次在新 profile 上登录必须短信验证码（非本机 / 风控）。验证码在绑定弹窗里输入，插件代填到登录页；账密省不掉这一步。之后 profile 受信就不再要
 - 插件配置项（`cordis.patch.yml`）：`disableAutoKeepAlive`（不启保活浏览器）、`disableAutoLoginWindow`（永不自动弹登录窗）、`headlessRefreshMs`（保活重落的等待上限，默认 15000）、`silentFailuresBeforeWindow`（几次静默失败后才弹窗，默认 3）、`recoverBackoffMs`（退避时间表）
 - DeepSeek 两条官方通道只有余额接口，没有公开的「套餐百分比」接口；余额接口改版时对应解析要跟着改
+- Command Code 的月度百分比依赖 `usage/summary`：接口不可用时会退回 CLI 内置的套餐额度表，新套餐（表里没有的 `planId`）就只能显示剩余金额；`windowLimits` 的字段口径若改版，对应解析同样要跟着改
 - 插件只把百分比、余额、重置时间和套餐名回传给界面，**不显示也不外传任何密钥、Cookie 或账号令牌**
 
 ## License

@@ -385,6 +385,7 @@ const OFFICIAL_FIRST_PARTY_DOMAINS = [
   'minimaxi.com',
   'minimax.cn',
   'opencode.ai',
+  'commandcode.ai',
   'stepfun.com',
   'xiaomimimo.com',
   'xiaomi.com',
@@ -465,12 +466,74 @@ function saveGatewayMap(dataDir, map) {
   fs.writeFileSync(gatewaysFileFor(dataDir), JSON.stringify({ providers: clean }, null, 2), 'utf8')
 }
 
-function detectFamily(ns, baseURL) {
+/**
+ * A provider `baseURL` as a `URL`, tolerating a missing scheme. Configs are
+ * written by hand, so `api.example.com/v1` is as likely as the full URL.
+ */
+function parseBaseURL(value) {
+  const raw = String(value ?? '').trim()
+  if (raw.length === 0) return null
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed : null
+  } catch {
+    try {
+      return new URL(`https://${raw}`)
+    } catch {
+      return null
+    }
+  }
+}
+
+/** Domains whose baseURL identifies a first-party Command Code route. */
+const COMMANDCODE_HOSTS = ['commandcode.ai']
+
+function isCommandCodeUrl(baseURL) {
+  const parsed = parseBaseURL(baseURL)
+  if (parsed === null) return false
+  const host = parsed.hostname.toLowerCase()
+  return COMMANDCODE_HOSTS.some((domain) => host === domain || host.endsWith(`.${domain}`))
+}
+
+/**
+ * Does this URL belong to some *other* first-party vendor? Used only to keep
+ * the provider-id fallback from claiming a row that clearly serves another
+ * company's API. A relay or a blank URL answers false.
+ */
+function isOtherFirstPartyUrl(baseURL) {
+  if (!isOfficialFirstPartyUrl(baseURL)) return false
+  return !isCommandCodeUrl(baseURL)
+}
+
+/**
+ * The provider id, normalized to letters and digits, for the name fallback
+ * below. A hand-added row can be spelled `command-code`, `CommandCode`, or
+ * `commandcode-ams`, and all of them mean the same thing.
+ */
+function providerSlug(value) {
+  return String(value ?? '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '')
+}
+
+/**
+ * Does this row's credential name say Command Code? A hand-added route usually
+ * keeps the conventional `COMMANDCODE_API_KEY`, even when its id and baseURL
+ * are spelled some other way.
+ */
+function isCommandCodeKeyEnv(apiKeyEnv) {
+  return providerSlug(apiKeyEnv).startsWith('commandcode')
+}
+
+function detectFamily(ns, baseURL, row = {}) {
   const name = String(ns ?? '').trim().toLowerCase()
   // The two official DeepSeek routes serve the same models, so only the
   // provider id can tell them apart; a baseURL match would be ambiguous.
   if (name === 'deepseek-account') return 'deepseek-account'
   if (name === 'deepseek-official' || name === 'deepseek') return 'deepseek-official'
+  // Command Code is a row the user adds by hand — the shipped provider catalog
+  // has no `commandcode` entry — so its id may be anything (`cc`, `cc-ams`, …)
+  // and cannot be the identity. Its deployment host is, and it is checked
+  // first so no other heuristic can claim a `commandcode.ai` route.
+  if (isCommandCodeUrl(baseURL)) return 'commandcode'
   const s = `${ns ?? ''} ${baseURL ?? ''}`.toLowerCase()
   // Self-hosted gateways are recognized by their deployment URL; there is no
   // fixed canonical host.
@@ -483,6 +546,13 @@ function detectFamily(ns, baseURL) {
   if (s.includes('kimi') || s.includes('moonshot')) return 'kimi'
   if (s.includes('minimax')) return 'minimax'
   if (s.includes('opencode')) return 'opencode-go'
+  // When the URL identifies no vendor of its own, the credential name is the
+  // next best evidence: a Command Code key can only answer Command Code.
+  if (isCommandCodeKeyEnv(row?.apiKeyEnv) && !isOtherFirstPartyUrl(baseURL)) return 'commandcode'
+  // Finally the id the user typed, unless the URL clearly serves another
+  // first-party vendor (a blank URL or a plain relay does not).
+  const slug = providerSlug(ns)
+  if (slug.startsWith('commandcode') && !isOtherFirstPartyUrl(baseURL)) return 'commandcode'
   return null
 }
 
@@ -490,6 +560,7 @@ const FAMILY_LABELS = {
   minimax: 'MiniMax',
   kimi: 'Kimi',
   'opencode-go': 'OpenCode Go',
+  commandcode: 'Command Code',
   stepfun: 'StepFun',
   mimo: 'MiMo',
   sub2api: 'Sub2API',
@@ -502,6 +573,7 @@ const FAMILY_KEY_ENVS = {
   minimax: ['MINIMAX_CN_API_KEY', 'MINIMAX_API_KEY'],
   kimi: ['KIMI_CODING_API_KEY', 'KIMI_API_KEY'],
   'opencode-go': ['OPENCODE_GO_API_KEY', 'OPENCODEGORESPONSE_API_KEY', 'OPENCODE_GO_CHAT_API_KEY'],
+  commandcode: ['COMMANDCODE_API_KEY'],
   stepfun: ['STEPFUN_COOKIE'],
   mimo: ['MIMO_COOKIE', 'XIAOMI_MIMO_COOKIE'],
   // The provider row's own apiKeyEnv wins; these are only conventional fallbacks.
@@ -1730,6 +1802,250 @@ function parseKimiUsage(data) {
   return windows.length > 0 ? windows : null
 }
 
+// ── command code (commandcode.ai) ─────────────────────────────────────
+//
+// Command Code's coding plans are metered three ways at once, and the console
+// shows all three: a rolling 5-hour window, a rolling weekly window, and a
+// monthly credit bucket that refills at the start of the billing period. The
+// CLI reads them from `GET /v1/billing/credits` with the static CLI key as a
+// Bearer token — the same key the model route already carries, so nothing has
+// to be bound.
+//
+// Two field formats in that payload are easy to get wrong:
+//   * `windowLimits.*.resetAt` is epoch **milliseconds** (0 = never started).
+//   * `credits.monthlyCredits` is what is **left** of the month, not the
+//     allotment. The allotment is not in any response — it is `spent + left`,
+//     read from `GET /v1/usage/summary`'s billing-period spend — because the
+//     plans' advertised credit amounts are "up to …" tiers that differ per
+//     account (the CLI's static table read 70 for an account whose month
+//     actually totals 86). The table is only a fallback when the summary is
+//     unavailable.
+//
+// `/alpha/*` and `/v1/*` are the same routes (the server rewrites one into the
+// other); `/v1/*` is what the current CLI ships, `/alpha/*` is kept as a
+// fallback for accounts and gateways that only answer the older spelling.
+
+const COMMANDCODE_DEFAULT_ORIGIN = 'https://api.commandcode.ai'
+const COMMANDCODE_CREDITS_PATH = '/v1/billing/credits'
+const COMMANDCODE_CREDITS_FALLBACK_PATH = '/alpha/billing/credits'
+const COMMANDCODE_SUBSCRIPTIONS_PATH = '/v1/billing/subscriptions'
+const COMMANDCODE_SUBSCRIPTIONS_FALLBACK_PATH = '/alpha/billing/subscriptions'
+const COMMANDCODE_USAGE_PATH = '/v1/usage/summary'
+const COMMANDCODE_CLI_VERSION = '1.96.0'
+
+/**
+ * The plan table the official CLI carries. It maps a `planId` to a display name
+ * and to the advertised monthly credit allotment — the latter only as a fallback
+ * for the monthly percentage, since a real account's bucket is `spent + left`
+ * rather than the tier's headline number. Keys are matched longest-first against
+ * a normalized id (`lowercase`, `_` → `-`), so `-pro-v1` wins over `-pro`.
+ */
+const COMMANDCODE_PLAN_CREDITS = {
+  'individual-go': 10,
+  'individual-go-v1': 10,
+  'individual-goat': 70,
+  'individual-pro': 30,
+  'individual-pro-v1': 80,
+  'individual-provider': 15,
+  'individual-max': 150,
+  'individual-ultra': 300,
+  'teams-pro': 40,
+}
+
+const COMMANDCODE_PLAN_LABELS = {
+  'individual-go': 'Go',
+  'individual-go-v1': 'Go',
+  'individual-goat': 'GOAT',
+  'individual-pro': 'Pro',
+  'individual-pro-v1': 'Pro',
+  'individual-provider': 'Provider',
+  'individual-max': 'Max',
+  'individual-ultra': 'Ultra',
+  'teams-pro': 'Teams Pro',
+}
+
+/**
+ * Command Code's billing origin.
+ *
+ * The model route points at `…/provider/v1`, only the origin is reused for the
+ * CLI endpoints, and only when that origin really is Command Code's own host —
+ * a relay or proxy in front of the models has no `/v1/billing/credits`. An
+ * explicit `COMMANDCODE_BASE_URL` still wins, for a self-hosted deployment.
+ */
+function commandCodeOrigin(route = {}) {
+  const explicit = String(process.env.COMMANDCODE_BASE_URL ?? '').trim()
+  const candidates = [explicit, String(route.baseURL ?? '').trim()]
+  for (const candidate of candidates) {
+    const parsed = parseBaseURL(candidate)
+    if (parsed === null) continue
+    if (candidate === explicit || isCommandCodeUrl(candidate)) return parsed.origin
+  }
+  return COMMANDCODE_DEFAULT_ORIGIN
+}
+
+/** The headers the CLI itself sends; only `Authorization` is known-required. */
+function commandCodeHeaders(key) {
+  return {
+    authorization: `Bearer ${key}`,
+    accept: '*/*',
+    'content-type': 'application/json',
+    'user-agent': 'cli',
+    'x-command-code-version': COMMANDCODE_CLI_VERSION,
+    'x-cli-environment': 'production',
+  }
+}
+
+/** `planId` → its credit allotment and display name, longest key first. */
+function commandCodePlan(planId) {
+  const normalized = String(planId ?? '').trim().toLowerCase().replace(/_/g, '-')
+  if (normalized.length === 0) return null
+  const keys = Object.keys(COMMANDCODE_PLAN_CREDITS).sort((a, b) => b.length - a.length)
+  const hit = keys.find((candidate) => normalized.startsWith(candidate))
+  if (hit === undefined) return { id: normalized, label: normalized, credits: null }
+  return { id: normalized, label: COMMANDCODE_PLAN_LABELS[hit] ?? hit, credits: COMMANDCODE_PLAN_CREDITS[hit] }
+}
+
+/**
+ * One rolling window of `/billing/credits`.
+ *
+ * `used` and `cap` are credits (≈ USD of model usage), not request counts, so
+ * the percentage is `used / cap`. Two details are easy to get wrong:
+ *   * `resetAt` is epoch **milliseconds** (0 = the window never opened).
+ *   * A `resetAt` in the past means the window has already rolled over — the
+ *     server just has not been asked since — and the bucket is empty again,
+ *     which is what the CLI renders too.
+ * The server's own `exceeded` flag is authoritative: a window it calls
+ * exceeded is full even when `used / cap` has not quite reached 100.
+ */
+function commandCodeWindow(key, raw, now = Date.now()) {
+  if (raw === null || raw === undefined || typeof raw !== 'object') return null
+  const resetAt = normalizeResetAt(raw.resetAt)
+  const resetMs = resetAt === null ? null : Date.parse(resetAt)
+  const rolled = resetMs !== null && resetMs <= now
+  const cap = Number(raw.cap)
+  const exceeded = raw.exceeded === true
+  if (!Number.isFinite(cap) || cap <= 0) {
+    // No cap to divide by: a window that has never opened is not a reading,
+    // but an explicit "exceeded" still is.
+    return exceeded ? percentWindow(key, 100, resetAt) : null
+  }
+  const used = rolled ? 0 : Number(raw.used)
+  const usedValue = Number.isFinite(used) && used > 0 ? used : 0
+  // A rolled-over window has no next reset until the first request opens it
+  // again, so its stale `resetAt` is dropped rather than shown as a countdown.
+  const shownReset = rolled ? null : resetAt
+  const win = percentWindow(key, exceeded ? 100 : Math.min(100, (usedValue / cap) * 100), shownReset)
+  if (win !== null && exceeded) win.exceeded = true
+  return win
+}
+
+/**
+ * The monthly credit bucket. `/billing/credits` reports what is **left**, never
+ * the allotment, so the only way to a percentage is an allotment this account
+ * actually has. Two sources, in order of trust:
+ *   1. `usage/summary`: it reports the spend for the same billing period, so
+ *      `spent + remaining` is this account's real bucket. Preferred, because
+ *      the plans' advertised credit amounts are "up to …" tiers that vary per
+ *      account — a static table read 70 for an account whose month totals 86.
+ *   2. The CLI's plan table, only when the summary is unavailable.
+ * With neither, the month still reads as an amount rather than a percentage.
+ */
+function commandCodeCreditWindows(credits, plan, usage) {
+  if (credits === null || typeof credits !== 'object') return []
+  const monthly = Number(credits.monthlyCredits)
+  const purchased = Number(credits.purchasedCredits)
+  const free = Number(credits.freeCredits)
+  const monthlyLeft = Number.isFinite(monthly) ? Math.max(0, monthly) : 0
+  const extra = (Number.isFinite(purchased) ? Math.max(0, purchased) : 0)
+    + (Number.isFinite(free) ? Math.max(0, free) : 0)
+  const windows = []
+
+  const spent = usage === null || typeof usage !== 'object' ? Number.NaN : Number(usage.totalCredits)
+  const observedCap = Number.isFinite(spent) && spent > 0 ? spent + monthlyLeft : Number.NaN
+  const tableCap = Number(plan?.credits)
+  const cap = Number.isFinite(observedCap) && observedCap > 0
+    ? observedCap
+    : (Number.isFinite(tableCap) && tableCap > 0 ? tableCap : null)
+
+  if (cap !== null && monthlyLeft < cap) {
+    const win = percentWindow('30d', ((cap - monthlyLeft) / cap) * 100, null)
+    if (win !== null) {
+      // The console headline for this bucket is the money still on it, so the
+      // row carries both: the percentage is in the ring, the amount in the text.
+      const left = moneyText(monthlyLeft, 'USD')
+      if (left !== null) win.detail = left
+      windows.push(win)
+    }
+  } else {
+    // No allotment to divide by (an unknown plan, or credits beyond it): the
+    // remaining amount is still an honest reading on its own.
+    const balance = moneyWindow('balance', monthlyLeft, 'USD')
+    if (balance !== null) windows.push(balance)
+  }
+  if (extra > 0) {
+    const topupWindow = moneyWindow('topup', extra, 'USD')
+    if (topupWindow !== null) windows.push(topupWindow)
+  }
+  return windows
+}
+
+/**
+ * `GET /v1/billing/credits`, plus the subscription row that names the plan and
+ * the period the monthly bucket refills on, plus the spend summary the monthly
+ * percentage is computed from.
+ */
+function parseCommandCodeRaw(creditsData, subscriptionData, now = Date.now(), usageData = null) {
+  if (creditsData === null || typeof creditsData !== 'object' || Array.isArray(creditsData)) {
+    throw httpError(502, 'Command Code: response is empty (was the API key accepted?)')
+  }
+  const subscription = subscriptionData?.data !== null && typeof subscriptionData?.data === 'object'
+    ? subscriptionData.data
+    : (subscriptionData !== null && typeof subscriptionData === 'object' && !Array.isArray(subscriptionData)
+        ? (subscriptionData.planId !== undefined ? subscriptionData : null)
+        : null)
+  const credits = creditsData.credits !== null && typeof creditsData.credits === 'object' ? creditsData.credits : {}
+  const limits = creditsData.windowLimits !== null && typeof creditsData.windowLimits === 'object' ? creditsData.windowLimits : {}
+  const plan = commandCodePlan(subscription?.planId ?? creditsData.planId ?? credits.planId)
+
+  const windows = []
+  // `limited: false` means this key is on a plan without rolling windows
+  // (free / pay-as-you-go), not that the windows are exhausted.
+  if (limits.limited !== false) {
+    const fiveHour = commandCodeWindow('5h', limits.fiveHour, now)
+    if (fiveHour !== null) windows.push(fiveHour)
+    const weekly = commandCodeWindow('7d', limits.weekly, now)
+    if (weekly !== null) windows.push(weekly)
+  }
+  // A top-level `exceeded` names the blocking window; mark that row full even
+  // when the nested flag did not say so.
+  const blockedName = typeof limits.exceeded === 'string' ? limits.exceeded : ''
+  if (blockedName.length > 0) {
+    const blockedKey = /week/i.test(blockedName) ? '7d' : '5h'
+    const blocked = windows.find((win) => win.key === blockedKey)
+    if (blocked !== undefined) {
+      blocked.percent = 100
+      blocked.exceeded = true
+    }
+  }
+  for (const win of commandCodeCreditWindows(credits, plan, usageData?.ok === true ? usageData.data : null)) {
+    windows.push(win)
+  }
+
+  const periodEnd = normalizeResetAt(subscription?.currentPeriodEnd)
+  if (periodEnd !== null) {
+    // The monthly bucket refills at the period boundary; the `30d` row above is
+    // a credit reading with no date of its own, so it borrows this one.
+    const monthly = windows.find((win) => win.key === '30d' && win.percent !== null)
+    if (monthly !== undefined && monthly.resetsAt === null) monthly.resetsAt = periodEnd
+  }
+  if (plan !== null && plan.label.length > 0) {
+    const planWindow = textWindow('plan', plan.label)
+    if (planWindow !== null) windows.push(planWindow)
+  }
+  if (windows.length === 0) throw httpError(502, 'Command Code: response has no usable windows')
+  return windows
+}
+
 function parseOpenCodeGoWindows(data) {
   const usage = data !== null && typeof data === 'object' && data.usage !== null && typeof data.usage === 'object' ? data.usage : data
   if (usage === null || typeof usage !== 'object') return null
@@ -2102,6 +2418,44 @@ async function queryOpenCodeGo(key) {
   const windows = parseOpenCodeGoWindows(data)
   if (windows === null) throw httpError(502, 'OpenCode Go usage response has no usable windows')
   return windows
+}
+
+async function queryCommandCode(key, route = {}) {
+  const origin = commandCodeOrigin(route)
+  const headers = commandCodeHeaders(key)
+  // `/v1/*` is the current CLI's spelling; `/alpha/*` is the same handler. Only
+  // a 404 is worth the second try — an auth answer is an auth answer.
+  const fetchFirst = async (paths) => {
+    let last = null
+    for (const path of paths) {
+      const result = await fetchJson(`${origin}${path}`, { headers, attempts: 2 })
+      if (result.status === 401 || result.status === 403) {
+        const detail = result.data?.error?.message ?? result.data?.message ?? ''
+        throw httpError(502, `Command Code rejected the API key (HTTP ${result.status})${detail.length > 0 ? `: ${detail}` : ''}`)
+      }
+      if (result.ok) return result
+      last = result
+      if (result.status !== 404) break
+    }
+    return last
+  }
+  const creditsRes = await fetchFirst([COMMANDCODE_CREDITS_PATH, COMMANDCODE_CREDITS_FALLBACK_PATH])
+  if (creditsRes === null || !creditsRes.ok) {
+    throw httpError(502, `Command Code credits endpoint failed (HTTP ${creditsRes?.status || 'network'})`)
+  }
+  // The plan id and the period end only exist on the subscription row, and
+  // without the plan id the monthly bucket has no name. Neither endpoint is
+  // fatal on its own: the rolling windows still read without them.
+  const [subscriptionRes, usageRes] = await Promise.all([
+    fetchFirst([COMMANDCODE_SUBSCRIPTIONS_PATH, COMMANDCODE_SUBSCRIPTIONS_FALLBACK_PATH]).catch(() => null),
+    fetchFirst([COMMANDCODE_USAGE_PATH]).catch(() => null),
+  ])
+  return parseCommandCodeRaw(
+    creditsRes.data,
+    subscriptionRes?.ok === true ? subscriptionRes.data : null,
+    Date.now(),
+    usageRes?.ok === true ? usageRes : null,
+  )
 }
 
 async function queryStepfun(cookie) {
@@ -2946,7 +3300,7 @@ export function apply(ctx, config = {}) {
       return { family: assigned.value, row, source: 'manual' }
     }
     const suppressed = assigned?.value === 'none'
-    let detected = detectFamily(provider, row.baseURL)
+    let detected = detectFamily(provider, row.baseURL, row)
     if (suppressed && (detected === 'sub2api' || detected === 'new-api')) {
       detected = null
     }
@@ -3079,7 +3433,7 @@ export function apply(ctx, config = {}) {
         const baseURL = String(row.baseURL ?? '').trim()
         const assigned = gatewayAssignment(id, row)
         if (assigned !== null) return
-        if (detectFamily(id, baseURL) !== null) return
+        if (detectFamily(id, baseURL, row) !== null) return
         if (gatewayRootUrl(baseURL) === null || isOfficialFirstPartyUrl(baseURL)) return
         await probeGatewayProvider(id, { force }).catch(() => null)
       }))
@@ -3088,7 +3442,7 @@ export function apply(ctx, config = {}) {
       const row = rawRow !== null && typeof rawRow === 'object' ? rawRow : {}
       const baseURL = String(row.baseURL ?? '').trim()
       const assigned = gatewayAssignment(id, row)
-      const detected = detectFamily(id, baseURL)
+      const detected = detectFamily(id, baseURL, row)
       const builtin = detected !== null
         && detected !== 'sub2api'
         && detected !== 'new-api'
@@ -3150,6 +3504,7 @@ export function apply(ctx, config = {}) {
     if (family === 'minimax') return queryMinimax(secret)
     if (family === 'kimi') return queryKimi(secret)
     if (family === 'opencode-go') return queryOpenCodeGo(secret)
+    if (family === 'commandcode') return queryCommandCode(secret, row)
     if (family === 'stepfun') return queryStepfun(secret)
     if (family === 'mimo') return queryMimo(secret)
     if (family === 'sub2api') return querySub2api(secret, row.baseURL)
@@ -3975,6 +4330,15 @@ document.getElementById('save').onclick = async () => {
               usageRes: publicResult(usageRes),
             })
           }
+          if (family === 'commandcode') {
+            const origin = commandCodeOrigin(row)
+            const headers = commandCodeHeaders(secret)
+            const [creditsRes, subscriptionRes] = await Promise.all([
+              fetchJson(`${origin}${COMMANDCODE_CREDITS_PATH}`, { headers }).catch(() => null),
+              fetchJson(`${origin}${COMMANDCODE_SUBSCRIPTIONS_PATH}`, { headers }).catch(() => null),
+            ])
+            return json(res, 200, { family, credits: publicResult(creditsRes), subscription: publicResult(subscriptionRes) })
+          }
           if (family === 'opencode-go') target = 'https://opencode.ai/zen/go/v1/usage'
           else if (family === 'kimi') target = 'https://api.kimi.com/coding/v1/usages'
           else if (family === 'minimax') target = 'https://www.minimaxi.com/v1/token_plan/remains'
@@ -4222,7 +4586,7 @@ document.getElementById('save').onclick = async () => {
         }
         const rows = readProviderRows(ctx)
         out.providerFamilies = Object.fromEntries(
-          Object.keys(rows).map((ns) => [ns, familyContext(ns)?.family ?? detectFamily(ns, rows[ns]?.baseURL)]),
+          Object.keys(rows).map((ns) => [ns, familyContext(ns)?.family ?? detectFamily(ns, rows[ns]?.baseURL, rows[ns])]),
         )
         out.gatewayMap = loadGatewayMap(dataDir)
         out.officialFamilies = {
@@ -4293,6 +4657,17 @@ export const internals = {
   maskAccount,
   mimoCookieUsable,
   parseMimoRaw,
+  parseCommandCodeRaw,
+  commandCodeWindow,
+  commandCodePlan,
+  commandCodeOrigin,
+  commandCodeHeaders,
+  detectFamily,
+  isCommandCodeUrl,
+  parseBaseURL,
+  COMMANDCODE_PLAN_CREDITS,
+  COMMANDCODE_DEFAULT_ORIGIN,
+  COMMANDCODE_CREDITS_PATH,
   LOGIN_TARGETS,
   CONSOLE_TARGETS,
   MIMO_CONSOLE_URL,

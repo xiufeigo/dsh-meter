@@ -114,6 +114,7 @@ window.__ModuleLoader__.load({
         w1y: 'Yearly',
         wBalance: 'Balance',
         wBonus: 'Granted',
+        wTopup: 'Top-up',
         wPlan: 'Plan',
         wQuota: 'Quota',
         wToday: 'Today',
@@ -121,6 +122,8 @@ window.__ModuleLoader__.load({
         wOther: 'Window',
         familyDeepseekAccount: 'DeepSeek Account',
         familyDeepseek: 'DeepSeek',
+        familyCommandCode: 'Command Code',
+        commandCodeHint: 'Command Code — reuses the Command Code API key; shows the rolling 5-hour and weekly windows, and the monthly credits left.',
         notConnected: 'Not linked',
         cookieExpired: 'Session expired — renewing silently…',
         loginWindowOpened: 'Login window opened — sign in there and the badge recovers by itself',
@@ -226,6 +229,7 @@ window.__ModuleLoader__.load({
         w1y: '年',
         wBalance: '余额',
         wBonus: '赠送',
+        wTopup: '充值',
         wPlan: '套餐',
         wQuota: '总额度',
         wToday: '今日',
@@ -233,6 +237,8 @@ window.__ModuleLoader__.load({
         wOther: '窗口',
         familyDeepseekAccount: 'DeepSeek 账号',
         familyDeepseek: 'DeepSeek',
+        familyCommandCode: 'Command Code',
+        commandCodeHint: 'Command Code — 复用 Command Code 的 API Key；显示 5 小时、每周滚动窗口，以及本月剩余 credits。',
         notConnected: '未连接',
         cookieExpired: '登录已过期，正在静默续期…',
         loginWindowOpened: '登录窗口已打开，在里面完成登录后徽章会自动恢复',
@@ -321,6 +327,7 @@ window.__ModuleLoader__.load({
       '1y': 'w1y',
       balance: 'wBalance',
       bonus: 'wBonus',
+      topup: 'wTopup',
       plan: 'wPlan',
       quota: 'wQuota',
       today: 'wToday',
@@ -500,6 +507,7 @@ window.__ModuleLoader__.load({
     function familyLabel (data, t) {
       if (data?.family === 'deepseek-account') return t('familyDeepseekAccount')
       if (data?.family === 'deepseek-official') return t('familyDeepseek')
+      if (data?.family === 'commandcode') return t('familyCommandCode')
       return String(data?.providerLabel ?? data?.family ?? data?.provider ?? '')
     }
 
@@ -655,12 +663,17 @@ window.__ModuleLoader__.load({
       const rows = windows.map((win) => {
         const left = remainingOf(win)
         const reset = resetLabel(win, t)
+        // A percentage window may also carry a money reading (`detail`): the
+        // percentage is the ring, the amount is what the console headlines.
+        const value = typeof win.detail === 'string' && win.detail.length > 0
+          ? `${win.detail} · ${Math.round(left)}%`
+          : `${Math.round(left)}%`
         return h('div', { className: 'qm-row', key: win.key },
           h('div', { className: 'qm-row-top' },
             h('span', { className: 'qm-row-label' }, windowLabel(win.key, t)),
             h('span', { className: 'qm-row-key' }, win.key),
             reset !== '' ? h('span', { className: 'qm-row-reset' }, reset) : null,
-            h('span', { className: `qm-row-val ${toneOf(left)}`.trim() }, `${Math.round(left)}%`),
+            h('span', { className: `qm-row-val ${toneOf(left)}`.trim() }, value),
           ),
           h('div', { className: 'qm-row-bar' }, h('div', {
             className: `qm-row-fill ${toneOf(left)}`.trim(),
@@ -1375,6 +1388,7 @@ window.__ModuleLoader__.load({
           providerName,
           primary === null ? '' : `${windowLabel(primary.key, t)} ${primary.key}`,
           windows.length > 0 ? `${t('remaining')} ${Math.round(remaining)}%` : '',
+          typeof primary?.detail === 'string' ? primary.detail : '',
           windows.length === 0 && primaryText !== null
             ? `${windowLabel(primaryText.key, t)} ${primaryText.text}`
             : '',
@@ -1750,6 +1764,8 @@ window.__ModuleLoader__.load({
             h(GatewaySection, { t }),
             h('div', { className: 'qm-sec' }, t('apiKeyNote')),
             h('div', { className: 'qm-mini' }, t('apiKeyHint')),
+            h('div', { className: 'qm-mini' }, t('commandCodeHint')),
+            h(BalanceCard, { family: 'commandcode', title: t('familyCommandCode'), t }),
             h('div', { className: 'qm-mini' }, t('balanceHint')),
             h('div', { className: 'qm-sec' }, t('balanceNote')),
             h(BalanceCard, { family: 'deepseek-account', title: t('familyDeepseekAccount'), t }),

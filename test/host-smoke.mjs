@@ -266,6 +266,119 @@ try {
     assert.deepEqual(internals.parseSetCookies(undefined), [])
     assert.equal(internals.maskAccount('13812345678'), '138****78')
     assert.equal(internals.maskAccount('someone@example.com'), 's***@example.com')
+
+    // ── Command Code ──────────────────────────────────────────────────
+    // A real `/v1/billing/credits` + `/v1/billing/subscriptions` +
+    // `/v1/usage/summary` capture from a live GOAT plan. The three details
+    // that are easy to get wrong all show up here: `resetAt` is epoch ms (not
+    // seconds, not ISO), `monthlyCredits` is what is LEFT, and the plan's
+    // allotment is not in the payload at all — only `spent + left` knows it.
+    const ccCredits = {
+      credits: { belowThreshold: false, creditThreshold: 0, monthlyCredits: 44.9738402248, purchasedCredits: 0, freeCredits: 0 },
+      windowLimits: {
+        limited: true,
+        exceeded: null,
+        fiveHour: { used: 0.1084921488, cap: 14, exceeded: false, resetAt: 1796761462082 },
+        weekly: { used: 0.6482284788, cap: 35, exceeded: false, resetAt: 1797299509030 },
+      },
+      sandboxAccess: true,
+    }
+    const ccSubscription = {
+      success: true,
+      data: { status: 'active', currentPeriodEnd: '2026-12-30T14:20:39.000Z', planId: 'individual-goat' },
+    }
+    const ccUsage = { totalCredits: 41.21915328299999, periodBasis: 'billing-period' }
+    // The capture is replayed at a fixed instant just before its 5-hour reset,
+    // so the window is still live however long after capture the suite runs.
+    const ccAt = Date.parse('2026-12-08T12:00:00.000Z')
+    const ccWindows = internals.parseCommandCodeRaw(ccCredits, ccSubscription, ccAt, { ok: true, data: ccUsage })
+    assert.deepEqual(ccWindows.map((w) => w.key), ['5h', '7d', '30d', 'plan'])
+    // 0.108 / 14 credits = 0.8% used, and `resetAt` was read as milliseconds.
+    assert.equal(ccWindows[0].percent, 0.8)
+    assert.equal(ccWindows[0].resetsAt, new Date(1796761462082).toISOString())
+    assert.equal(ccWindows[1].percent, 1.9)
+    assert.equal(ccWindows[1].resetsAt, new Date(1797299509030).toISOString())
+    // 41.22 spent of the 86.19 this account's month actually holds = 47.8% used,
+    // and the bucket refills at the billing-period boundary.
+    assert.equal(ccWindows[2].percent, 47.8)
+    assert.equal(ccWindows[2].resetsAt, '2026-12-30T14:20:39.000Z')
+    assert.equal(ccWindows[2].detail, '$44.97', 'the row keeps the money the console headlines')
+    assert.equal(ccWindows[3].text, 'GOAT')
+    // Never report the month as 100% used just because the share is unknown:
+    // without the spend summary the amount is still the honest reading.
+    const ccNoUsage = internals.parseCommandCodeRaw(ccCredits, ccSubscription, ccAt)
+    const ccMonthNoUsage = ccNoUsage.find((w) => w.key === '30d')
+    assert.ok(ccMonthNoUsage.percent !== null, 'the CLI plan table still yields a percentage')
+    assert.ok(ccMonthNoUsage.percent < 100)
+    // A window whose reset has already passed has rolled over: the bucket is
+    // empty again, and the server's stale `used` must not read as "full".
+    const rolled = internals.commandCodeWindow('5h', { used: 13.9, cap: 14, exceeded: false, resetAt: ccAt - 60_000 }, ccAt)
+    assert.equal(rolled.percent, 0, 'a past resetAt means the window rolled over')
+    assert.equal(rolled.resetsAt, null, 'a rolled-over window has no countdown to show')
+    // The server's own flag is authoritative.
+    const blocked = internals.commandCodeWindow('5h', { used: 1, cap: 14, exceeded: true, resetAt: ccAt + 60_000 }, ccAt)
+    assert.equal(blocked.percent, 100)
+    assert.equal(blocked.exceeded, true)
+    // `limited: false` is a plan without rolling windows, not an exhausted one.
+    const unlimited = internals.parseCommandCodeRaw(
+      { ...ccCredits, windowLimits: { limited: false, exceeded: null } },
+      ccSubscription,
+      ccAt,
+      { ok: true, data: ccUsage },
+    )
+    assert.deepEqual(unlimited.map((w) => w.key), ['30d', 'plan'], 'no rolling rows on an unlimited plan')
+    // A top-level `exceeded` names the window the server is blocking on.
+    const ccBlocked = internals.parseCommandCodeRaw(
+      { ...ccCredits, windowLimits: { ...ccCredits.windowLimits, exceeded: 'weekly' } },
+      ccSubscription,
+      ccAt,
+      { ok: true, data: ccUsage },
+    )
+    assert.equal(ccBlocked.find((w) => w.key === '7d').percent, 100)
+    // Plan ids come from the CLI's table, normalized (`_` → `-`) and matched
+    // longest-first so `-pro-v1` never collapses into `-pro`.
+    assert.deepEqual(internals.commandCodePlan('individual_goat'), { id: 'individual-goat', label: 'GOAT', credits: 70 })
+    assert.equal(internals.commandCodePlan('individual-pro-v1').credits, 80)
+    assert.equal(internals.commandCodePlan('some-new-plan').credits, null)
+    assert.equal(internals.commandCodePlan(''), null)
+    // The model route points at `…/provider/v1`; the CLI endpoints live on the
+    // bare origin, and an unknown shape falls back to the public one.
+    assert.equal(internals.commandCodeOrigin({ baseURL: 'https://api.commandcode.ai/provider/v1' }), 'https://api.commandcode.ai')
+    assert.equal(internals.commandCodeOrigin({}), internals.COMMANDCODE_DEFAULT_ORIGIN)
+    // A relay in front of the models is not the billing host: the CLI endpoints
+    // only exist on Command Code's own origin, so a proxy baseURL falls back.
+    assert.equal(internals.commandCodeOrigin({ baseURL: 'https://relay.example.com/v1' }), internals.COMMANDCODE_DEFAULT_ORIGIN)
+    assert.equal(internals.commandCodeHeaders('user_x').authorization, 'Bearer user_x')
+
+    // ── Command Code detection: the baseURL is the identity ───────────
+    // Command Code ships in no provider catalog; every such row is one the
+    // user added by hand, so the id is free-form and cannot be trusted. The
+    // deployment host is what decides — under any provider id, and with or
+    // without a scheme.
+    for (const id of ['commandcode', 'cc', 'my-cc', 'whatever']) {
+      assert.equal(internals.detectFamily(id, 'https://api.commandcode.ai/provider/v1'), 'commandcode', id)
+    }
+    assert.equal(internals.detectFamily('whatever', 'api.commandcode.ai/provider/v1'), 'commandcode', 'a scheme is optional')
+    assert.equal(internals.detectFamily('whatever', 'https://staging-api.commandcode.ai/provider/v1'), 'commandcode', 'subdomains are Command Code too')
+    assert.equal(internals.detectFamily('whatever', 'https://commandcode.ai/v1'), 'commandcode')
+    assert.equal(internals.isCommandCodeUrl('https://api.commandcode.ai/provider/v1'), true)
+    assert.equal(internals.isCommandCodeUrl('https://notcommandcode.ai/v1'), false, 'a lookalike host is not Command Code')
+    assert.equal(internals.isCommandCodeUrl('https://api.commandcode.ai.evil.com/v1'), false, 'a suffixed lookalike is not Command Code')
+    assert.equal(internals.isCommandCodeUrl(''), false)
+    // A Command Code key can only answer Command Code, so the credential name
+    // resolves a hand-named row whose baseURL is a plain relay.
+    assert.equal(internals.detectFamily('my-relay', 'https://relay.example.com/v1', { apiKeyEnv: 'COMMANDCODE_API_KEY' }), 'commandcode')
+    // The id the user typed still works for a blank row, but never overrides a
+    // URL that clearly belongs to another first-party vendor.
+    assert.equal(internals.detectFamily('command-code', ''), 'commandcode')
+    assert.equal(internals.detectFamily('CommandCode', ''), 'commandcode')
+    assert.equal(internals.detectFamily('commandcode', 'https://api.openai.com/v1'), null, 'an OpenAI URL is not Command Code')
+    assert.equal(internals.detectFamily('commandcode', 'https://api.deepseek.com'), null)
+    // And the other families keep their own detection.
+    assert.equal(internals.detectFamily('openai', 'https://api.openai.com/v1'), null)
+    assert.equal(internals.detectFamily('kimi-coding', 'https://api.kimi.com/coding/v1'), 'kimi')
+    assert.equal(internals.detectFamily('minimax', 'https://api.minimaxi.com/v1'), 'minimax')
+
     const autofill = internals.loginAutofillExpression('u', 'p')
     assert.ok(autofill.includes('"u"') && autofill.includes('"p"') && autofill.startsWith('(') && autofill.endsWith(')'))
 
@@ -413,9 +526,54 @@ try {
   const refreshCalls = []
   let plainProxyBillingReady = false
   let stepfunTokenSeconds = 1800
+  // Command Code answers on `/v1/*`; `/alpha/*` is the old spelling of the same
+  // route. `ccAlphaOnly` models a gateway that only knows the older one.
+  let ccAlphaOnly = false
+  const ccCalls = []
+  const CC_KEY = 'user_cc_test_key'
   globalThis.fetch = makeMockFetch(async (url, init) => {
     fetchCalls.push({ url, auth: init?.headers?.authorization ?? '' })
     const cookie = String(init?.headers?.cookie ?? '')
+
+    if (url.startsWith('https://api.commandcode.ai/')) {
+      ccCalls.push({ url, headers: init?.headers })
+      if (init?.headers?.authorization !== `Bearer ${CC_KEY}`) {
+        return { status: 401, data: { success: false, error: { code: 'UNAUTHORIZED', status: 401, message: "Invalid 'Authorization' header or token." } } }
+      }
+      const path = url.replace('https://api.commandcode.ai', '')
+      const onAlpha = path.startsWith('/alpha/')
+      if (ccAlphaOnly ? !onAlpha : onAlpha) {
+        return { status: 404, data: { success: false, status: 404, message: '404 Not found. Check the docs for available routes.' } }
+      }
+      const route = path.replace(/^\/alpha/, '/v1')
+      if (route === '/v1/billing/credits') {
+        // Reset instants are relative to now: a fixed capture timestamp would
+        // read as "the window already rolled over" once the clock passed it.
+        const now = Date.now()
+        return {
+          status: 200,
+          data: {
+            credits: { monthlyCredits: 44.9738402248, purchasedCredits: 0, freeCredits: 0, belowThreshold: false, creditThreshold: 0 },
+            windowLimits: {
+              limited: true,
+              exceeded: null,
+              fiveHour: { used: 0.1084921488, cap: 14, exceeded: false, resetAt: now + 4 * 3600e3 },
+              weekly: { used: 0.6482284788, cap: 35, exceeded: false, resetAt: now + 6 * 86400e3 },
+            },
+          },
+        }
+      }
+      if (route === '/v1/billing/subscriptions') {
+        return {
+          status: 200,
+          data: { success: true, data: { status: 'active', currentPeriodEnd: '2026-12-30T14:20:39.000Z', planId: 'individual-goat' } },
+        }
+      }
+      if (route === '/v1/usage/summary') {
+        return { status: 200, data: { totalCredits: 41.21915328299999, periodBasis: 'billing-period' } }
+      }
+      return { status: 404, data: {} }
+    }
 
     if (url === 'https://platform.stepfun.com/') {
       return { status: 200, body: '<html>console</html>', setCookies: ['INGRESSCOOKIE=ing-1; Path=/; HttpOnly'] }
@@ -587,6 +745,11 @@ try {
     d1studio: { baseURL: 'https://old.example.com/v1', apiKeyEnv: 'D1_KEY' },
     myrelay: { baseURL: 'https://gw-beta.example.com/v1', apiKey: 'sk-relay-literal' },
     custom_plain: { baseURL: 'https://plain-proxy.example.com/v1', apiKeyEnv: 'PLAIN_KEY' },
+    commandcode: { baseURL: 'https://api.commandcode.ai/provider/v1', apiKeyEnv: 'COMMANDCODE_API_KEY' },
+    'command-code-unkeyed': { baseURL: 'https://api.commandcode.ai/provider/v1', apiKeyEnv: 'NO_SUCH_KEY' },
+    // The point of the URL-based detection: a hand-added row can carry any id
+    // at all, and the baseURL alone must be enough.
+    'cc-handmade': { baseURL: 'https://api.commandcode.ai/provider/v1', apiKeyEnv: 'COMMANDCODE_API_KEY' },
   }
   // Override only replaces baseURL on d1studio to confirm apiKeyEnv is preserved by deep merge.
   const providersOverride = {
@@ -600,6 +763,7 @@ try {
       D1_KEY: 'sk-d1-from-inherited',
       PLAIN_KEY: 'sk-plain-secret',
       STEPFUN_COOKIE: 'Oasis-Webid=old; sessionid=expired',
+      COMMANDCODE_API_KEY: CC_KEY,
     },
   })
 
@@ -955,6 +1119,78 @@ try {
   assert.equal(sub2apiQuota.json.status, 'ok')
   assert.equal(sub2apiQuota.json.providerLabel, 'Sub2API · d1studio')
   assert.equal(sub2apiQuota.json.windows.find((w) => w.key === 'today')?.text, '$1.20')
+
+  // ── 4b. Command Code: API-key plan, three readings at once ──────────
+  const ccQuota = await h1.invoke('/plugins/dsh-meter/quota', { query: '?provider=commandcode' })
+  assert.equal(ccQuota.json.status, 'ok', ccQuota.rawBody)
+  assert.equal(ccQuota.json.family, 'commandcode')
+  assert.equal(ccQuota.json.providerLabel, 'Command Code')
+  assert.deepEqual(ccQuota.json.windows.map((w) => w.key), ['5h', '7d', '30d', 'plan'])
+  assert.equal(ccQuota.json.windows[0].percent, 0.8)
+  assert.equal(ccQuota.json.windows[2].percent, 47.8)
+  assert.equal(ccQuota.json.windows[2].detail, '$44.97')
+  assert.equal(ccQuota.json.windows[2].resetsAt, '2026-12-30T14:20:39.000Z')
+  assert.equal(ccQuota.json.windows[3].text, 'GOAT')
+  // The key travels as a Bearer token on every call, and only that key.
+  assert.ok(ccCalls.length >= 3, 'credits, subscription and usage are all queried')
+  assert.ok(ccCalls.every((c) => c.headers.authorization === `Bearer ${CC_KEY}`))
+  assert.ok(ccCalls.every((c) => c.headers['x-cli-environment'] === 'production' && c.headers['user-agent'] === 'cli'))
+  // `/v1/*` is the CLI's spelling of the route; nothing else is asked first.
+  assert.ok(ccCalls.every((c) => !c.url.includes('/alpha/')), 'the current spelling wins')
+  // The wire payload never echoes the key back to the browser.
+  assert.equal(ccQuota.rawBody.includes(CC_KEY), false)
+
+  // The same plan under a hand-chosen provider id (`cc-handmade`): the baseURL
+  // is what routes it, so a renamed row behaves exactly like the obvious one.
+  const ccRenamed = (await h1.invoke('/plugins/dsh-meter/providers')).json.providers.find((p) => p.id === 'cc-handmade')
+  assert.equal(ccRenamed.family, 'commandcode', 'a hand-named row is routed by its baseURL')
+  assert.equal(ccRenamed.source, 'url')
+  assert.equal(ccRenamed.builtin, true)
+  const ccRenamedQuota = await h1.invoke('/plugins/dsh-meter/quota', { query: '?provider=cc-handmade' })
+  assert.equal(ccRenamedQuota.json.status, 'ok', ccRenamedQuota.rawBody)
+  assert.equal(ccRenamedQuota.json.family, 'commandcode')
+  assert.equal(ccRenamedQuota.json.windows[3].text, 'GOAT')
+
+  // A gateway that only knows the older `/alpha/*` spelling still reads: the
+  // current path 404s, so the older one is tried. A distinct model busts the
+  // answer cache, which is keyed on the provider's baseURL.
+  ccAlphaOnly = true
+  ccCalls.length = 0
+  const ccAlphaQuota = await h1.invoke('/plugins/dsh-meter/quota', {
+    query: '?provider=command-code-unkeyed&family=commandcode&model=alpha-spelling',
+  })
+  ccAlphaOnly = false
+  assert.equal(ccAlphaQuota.json.status, 'ok', ccAlphaQuota.rawBody)
+  assert.ok(ccCalls.some((c) => c.url.endsWith('/alpha/billing/credits')), 'the older spelling is tried after a 404')
+  assert.equal(ccAlphaQuota.json.windows[0].key, '5h')
+
+  // No key at all: the badge asks for one instead of failing at the API.
+  const savedKey = h1.credMap.get('COMMANDCODE_API_KEY')
+  h1.credMap.delete('COMMANDCODE_API_KEY')
+  const ccNoKey = await h1.invoke('/plugins/dsh-meter/quota', {
+    query: '?provider=command-code-unkeyed&family=commandcode&model=no-key',
+  })
+  h1.credMap.set('COMMANDCODE_API_KEY', savedKey)
+  assert.equal(ccNoKey.json.status, 'no-credential', ccNoKey.rawBody)
+  // The hint names the credential actually wired to that provider row.
+  assert.ok(ccNoKey.json.message.includes('no API key found for Command Code'), ccNoKey.json.message)
+  assert.ok(ccNoKey.json.message.includes('NO_SUCH_KEY'), ccNoKey.json.message)
+
+  // A rejected key surfaces the API's own words, not a bare status code.
+  h1.credMap.set('COMMANDCODE_API_KEY', 'user_wrong')
+  const ccBadKey = await h1.invoke('/plugins/dsh-meter/quota', {
+    query: '?provider=commandcode&model=stale-key-cache-buster',
+  })
+  h1.credMap.set('COMMANDCODE_API_KEY', CC_KEY)
+  assert.equal(ccBadKey.json.status, 'error', ccBadKey.rawBody)
+  assert.ok(ccBadKey.json.message.includes('Command Code rejected the API key (HTTP 401)'), ccBadKey.json.message)
+  assert.ok(ccBadKey.json.message.includes('Invalid'), 'the API message is passed through')
+
+  // `/raw` shows the upstream payload and still no secret.
+  const ccRaw = await h1.invoke('/plugins/dsh-meter/raw', { query: '?family=commandcode&provider=commandcode' })
+  assert.equal(ccRaw.statusCode, 200, ccRaw.rawBody)
+  assert.equal(ccRaw.rawBody.includes(CC_KEY), false, '/raw must never expose the key')
+  assert.ok(ccRaw.json.credits?.data?.credits !== undefined, '/raw carries the credits payload')
 
   // Reload plugin with same dataDir -> persisted manual gateway assignment survives
   h1.dispose()

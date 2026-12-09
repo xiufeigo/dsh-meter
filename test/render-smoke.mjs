@@ -482,6 +482,7 @@ activeLocale = 'zh'
 
 // ── 15. recovery opened a login window: the badge says so, not "bind" ──
 activeLocale = 'zh'
+
 tree = renderCell('conversation.composer.dock', {
   useProjection: selectionOf('xiaomi-token-plan-cn', 'mimo-v2.6-flash'),
   t,
@@ -506,6 +507,68 @@ text = toText(tree)
 notes.push(`[login-code-zh] ${text.trim()}`)
 if (!text.includes('验证码')) problems.push(`needsCode: expected the badge to ask for 验证码, got "${text.trim()}"`)
 if (text.includes('绑定')) problems.push('needsCode: must not ask the user to bind while a code is required')
+
+// ── 16. Command Code: three readings at once, the money on the month ──
+activeLocale = 'zh'
+const commandCodePayload = {
+  status: 'ok', family: 'commandcode', providerLabel: 'Command Code',
+  fetchedAt: Date.now(), provider: 'commandcode',
+  windows: [
+    { key: '5h', percent: 0.8, resetsAt: new Date(Date.now() + 3 * 3600e3).toISOString() },
+    { key: '7d', percent: 1.9, resetsAt: new Date(Date.now() + 6 * 86400e3).toISOString() },
+    {
+      key: '30d', percent: 47.8, detail: '$44.97',
+      resetsAt: '2026-12-30T14:20:39.000Z',
+    },
+    { key: 'plan', percent: null, resetsAt: null, text: 'GOAT' },
+  ],
+}
+tree = renderCell('conversation.composer.dock', {
+  useProjection: selectionOf('commandcode', 'deepseek/deepseek-v4.1-flash'),
+  t,
+}, [false, null, 0, commandCodePayload])
+text = toText(tree)
+notes.push(`[commandcode-closed-zh] ${text.trim()}`)
+// The compact badge reports the fastest-refreshing window, as for every plan.
+if (!text.includes('99%')) problems.push(`commandcode badge: expected the 5h reading (99% left), got "${text.trim()}"`)
+
+tree = renderCell('conversation.composer.dock', {
+  useProjection: selectionOf('commandcode', 'deepseek/deepseek-v4.1-flash'),
+  t,
+}, [true, null, 0, commandCodePayload])
+text = toText(tree)
+notes.push(`[commandcode-open-zh] ${text.trim()}`)
+for (const expected of ['Command Code', '额度限制', '滚动', '周', '月', '套餐', 'GOAT', '$44.97 · 52%', '重置 12-30']) {
+  if (!text.includes(expected)) problems.push(`commandcode zh panel: missing "${expected}"`)
+}
+if (text.includes('%剩余 1%')) problems.push('commandcode panel: the monthly money reading must ride the 30d row, not replace it')
+
+activeLocale = 'en'
+tree = renderCell('conversation.composer.dock', {
+  useProjection: selectionOf('commandcode', 'deepseek/deepseek-v4.1-flash'),
+  t,
+}, [true, null, 0, commandCodePayload])
+text = toText(tree)
+notes.push(`[commandcode-open-en] ${text.trim()}`)
+for (const expected of ['Command Code', 'Usage limits', 'Rolling', 'Weekly', 'Monthly', 'Plan', 'GOAT', '$44.97 · 52%']) {
+  if (!text.includes(expected)) problems.push(`commandcode en panel: missing "${expected}"`)
+}
+
+// A key that has not been configured: this plan is API-key based, so it asks
+// for the key rather than for a console cookie.
+activeLocale = 'zh'
+tree = renderCell('conversation.composer.dock', {
+  useProjection: selectionOf('commandcode', 'deepseek/deepseek-v4.1-flash'),
+  t,
+}, [false, null, 0, {
+  status: 'no-credential', family: 'commandcode', providerLabel: 'Command Code',
+  setupFamily: null, message: 'no API key found for Command Code (set COMMANDCODE_API_KEY)', windows: [],
+}])
+text = toText(tree)
+notes.push(`[commandcode-nokey-zh] ${text.trim()}`)
+if (!text.includes('未连接')) problems.push(`commandcode no-key: expected 未连接, got "${text.trim()}"`)
+if (text.includes('绑定')) problems.push('commandcode no-key: must not ask to bind a console cookie')
+activeLocale = 'zh'
 
 // Settings carries the username & password block for both consoles.
 for (const [label, expanded, expected] of [

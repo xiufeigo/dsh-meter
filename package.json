@@ -22,6 +22,7 @@
     "minimax",
     "kimi",
     "opencode",
+    "commandcode",
     "deepseek",
     "stepfun",
     "xiaomi-mimo",
@@ -42,7 +43,8 @@
     "README.md",
     "LICENSE",
     "locale/*.json",
-    "icon.svg"
+    "icon.svg",
+    "docs/*.png"
   ],
   "scripts": {
     "test": "node test/render-smoke.mjs && node test/host-smoke.mjs",
