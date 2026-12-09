@@ -709,23 +709,97 @@ function defaultBrowserExecutable() {
   return defaultBrowserCache
 }
 
-function findBrowser() {
-  const override = process.env.DSH_QUOTA_BROWSER
-  if (typeof override === 'string' && override.length > 0) {
+/**
+ * Chromium on Windows may relaunch itself through its compatibility layer
+ * before a normal session starts. That relaunch drops the
+ * `--remote-debugging-pipe` handles, and the relaunched browser has no DevTools
+ * channel at all — it just exits with code 0 a few milliseconds after spawn,
+ * which is exactly what "无法启动浏览器：browser exited (0)" was: not a missing
+ * browser, a browser that declined to speak the pipe protocol.
+ *
+ * Edge is the one affected in practice; Chrome launches in place. The flag is
+ * spelled `--edge-skip-compat-layer-relaunch` for both Chromium builds, and
+ * Edge's prefix-less `--skip-compat-layer-relaunch` alias is silently ignored,
+ * so only the long form is passed. A browser that does not know the flag
+ * ignores it.
+ */
+const SKIP_COMPAT_LAUNCH_FLAGS = ['--edge-skip-compat-layer-relaunch']
+
+function browserLaunchFlags(headless) {
+  return [
+    '--remote-debugging-pipe',
+    '--no-first-run',
+    '--no-default-browser-check',
+    // Keep the launch in this process: the relaunch is what drops the pipe.
+    ...SKIP_COMPAT_LAUNCH_FLAGS,
+    '--disable-features=Translate,MediaRouter',
+    '--disable-sync',
+    '--disable-extensions',
+    '--disable-popup-blocking',
+    ...(headless
+      ? [
+          '--headless=new',
+          '--disable-background-timer-throttling',
+          '--disable-renderer-backgrounding',
+          '--disable-backgrounding-occluded-windows',
+        ]
+      : ['--window-size=1180,880', '--new-window']),
+    'about:blank',
+  ]
+}
+
+/**
+ * Did this launch never get a working DevTools channel? Then a different
+ * browser is worth trying: the process exited (0 through a compat-layer
+ * relaunch, 21 while another instance holds the profile), said outright that
+ * the pipe handles are gone, or accepted the pipe and then never answered.
+ *
+ * A page that loaded but did not sign in is deliberately NOT in this set —
+ * another browser would only repeat the same sign-in.
+ */
+function browserGoneBeforeCdp(error) {
+  const message = String(error?.message ?? error)
+  if (/browser exited \(\d+\)/.test(message)) return true
+  if (/DevTools pipe file descriptors are not open/i.test(message)) return true
+  if (/browser did not answer on the DevTools pipe/i.test(message)) return true
+  return false
+}
+
+/** How long a freshly spawned browser gets to answer its first CDP call. */
+const BROWSER_HANDSHAKE_MS = 10_000
+
+/**
+ * Every browser this plugin may launch, most suitable first. An explicit
+ * `DSH_QUOTA_BROWSER` is authoritative: when someone names the executable, a
+ * fallback to some other installed browser is not a kindness — it would launch
+ * a browser they did not ask for.
+ */
+function browserCandidates() {
+  const override = String(process.env.DSH_QUOTA_BROWSER ?? '').trim()
+  if (override.length > 0) {
     try {
-      if (fs.statSync(override).isFile()) return override
-    } catch { /* fall through */ }
-  }
-  const preferred = defaultBrowserExecutable()
-  if (preferred !== '') return preferred
-  for (const candidate of BROWSER_CANDIDATES) {
-    try {
-      if (fs.statSync(candidate).isFile()) return candidate
+      return fs.statSync(override).isFile() ? [override] : []
     } catch {
-      // Next candidate.
+      return []
     }
   }
-  return null
+  const out = []
+  const preferred = defaultBrowserExecutable()
+  if (preferred !== '') out.push(preferred)
+  for (const candidate of BROWSER_CANDIDATES) {
+    try {
+      if (fs.statSync(candidate).isFile() && !out.includes(candidate)) out.push(candidate)
+    } catch {
+      // Not installed here.
+    }
+  }
+  return out
+}
+
+/** A one-line reason a browser could not be driven, kept for the bind dialog. */
+function browserLaunchError(browserPath, error) {
+  const name = path.basename(String(browserPath ?? '')).replace(/\.exe$/i, '') || 'browser'
+  return `${name}: ${String(error?.message ?? error)}`
 }
 
 function profileDirFor(family, dataDir = meterDataDir()) {
@@ -1096,40 +1170,29 @@ function cookieStorageKey(cookie) {
   return `${String(cookie?.domain ?? '').toLowerCase()}${String(cookie?.path ?? '/')}\u0000${String(cookie?.name ?? '')}`
 }
 
-async function openBrowserPage({ headless, profileDir, url, seedCookies = [], overwriteCookies = [] }) {
-  const browserPath = findBrowser()
-  if (browserPath === null) {
-    throw httpError(500, 'no Chromium browser found — install Chrome or Edge, or set DSH_QUOTA_BROWSER to its executable')
-  }
-  const previous = profileChildren.get(profileDir)
-  const forgotten = previous === undefined ? null : setTimeout(() => {
-    previous.child.kill()
-  }, 8_000)
-  forgotten?.unref?.()
-  try {
-    await waitForProfileIdle(profileDir)
-  } finally {
-    if (forgotten !== null) clearTimeout(forgotten)
-  }
-  fs.mkdirSync(profileDir, { recursive: true })
+/** Reject a promise that takes longer than `ms`, so a silent browser cannot hang a bind. */
+function withTimeout(promise, ms, message) {
+  let timer = null
+  const timeout = new Promise((resolve, reject) => {
+    // Deliberately not unref'd: a timeout that cannot fire on an otherwise idle
+    // loop is not a timeout.
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer !== null) clearTimeout(timer)
+  })
+}
+
+/**
+ * One browser, one profile, one CDP session. Throws when the browser cannot be
+ * driven — a browser that exits before the pipe ever answers throws the
+ * `browser exited (N)` error `createPipeClient` produces, which is what tells
+ * `openBrowserPage` to try the next candidate instead of giving up.
+ */
+async function launchBrowserPage({ browserPath, headless, profileDir, url, seedCookies, overwriteCookies }) {
   const child = spawn(browserPath, [
-    '--remote-debugging-pipe',
     `--user-data-dir=${profileDir}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-features=Translate,MediaRouter',
-    '--disable-sync',
-    '--disable-extensions',
-    '--disable-popup-blocking',
-    ...(headless
-      ? [
-          '--headless=new',
-          '--disable-background-timer-throttling',
-          '--disable-renderer-backgrounding',
-          '--disable-backgrounding-occluded-windows',
-        ]
-      : ['--window-size=1180,880', '--new-window']),
-    'about:blank',
+    ...browserLaunchFlags(headless),
   ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], windowsHide: false })
   const entry = watchProfileChild(profileDir, child)
 
@@ -1147,8 +1210,20 @@ async function openBrowserPage({ headless, profileDir, url, seedCookies = [], ov
   }
   try {
     cdp = createPipeClient(child)
-    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' })
-    const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true })
+    // A browser that accepted the pipe but never answers (a relaunch that lost
+    // the handles, or a busy machine) must not hold the caller for the full CDP
+    // call timeout: the first handshake is short, and its failure is retryable
+    // with the next candidate.
+    const { targetId } = await withTimeout(
+      cdp.send('Target.createTarget', { url: 'about:blank' }),
+      BROWSER_HANDSHAKE_MS,
+      'browser did not answer on the DevTools pipe',
+    )
+    const { sessionId } = await withTimeout(
+      cdp.send('Target.attachToTarget', { targetId, flatten: true }),
+      BROWSER_HANDSHAKE_MS,
+      'browser did not attach the DevTools target',
+    )
     await cdp.send('Page.enable', {}, sessionId)
     await cdp.send('Network.enable', {}, sessionId)
     // `--headless=new` advertises "HeadlessChrome" in its UA, which SSO pages
@@ -1186,6 +1261,50 @@ async function openBrowserPage({ headless, profileDir, url, seedCookies = [], ov
     await stop()
     throw error
   }
+}
+
+/**
+ * Open the console in a Chromium this process drives. The installed browsers
+ * are tried in order: the OS default, then the fixed candidate list. A browser
+ * that cannot be driven over `--remote-debugging-pipe` — the relaunch case
+ * above, or a stale profile lock — is skipped rather than failing the bind, so
+ * one misbehaving Edge does not take the whole feature down while a perfectly
+ * good Chrome sits right next to it.
+ */
+async function openBrowserPage({ headless, profileDir, url, seedCookies = [], overwriteCookies = [] }) {
+  const candidates = browserCandidates()
+  if (candidates.length === 0) {
+    throw httpError(500, 'no Chromium browser found — install Chrome or Edge, or set DSH_QUOTA_BROWSER to its executable')
+  }
+  const previous = profileChildren.get(profileDir)
+  const forgotten = previous === undefined ? null : setTimeout(() => {
+    previous.child.kill()
+  }, 8_000)
+  forgotten?.unref?.()
+  try {
+    await waitForProfileIdle(profileDir)
+  } finally {
+    if (forgotten !== null) clearTimeout(forgotten)
+  }
+  fs.mkdirSync(profileDir, { recursive: true })
+  const failures = []
+  for (const browserPath of candidates) {
+    try {
+      return await launchBrowserPage({ browserPath, headless, profileDir, url, seedCookies, overwriteCookies })
+    } catch (error) {
+      failures.push(browserLaunchError(browserPath, error))
+      // A page that loaded but did not bind is not a browser problem: trying
+      // another browser would just repeat the same sign-in. Only a browser
+      // that never spoke on the pipe is worth replacing.
+      if (!browserGoneBeforeCdp(error)) {
+        await waitForProfileIdle(profileDir)
+        throw error
+      }
+      // The profile lock is released only when that process is gone.
+      await waitForProfileIdle(profileDir)
+    }
+  }
+  throw httpError(502, `no installed Chromium could be driven (${failures.join('; ')})`)
 }
 
 /**
@@ -4182,4 +4301,9 @@ export const internals = {
   createPipeClient,
   watchProfileChild,
   waitForProfileIdle,
+  browserCandidates,
+  browserLaunchFlags,
+  browserGoneBeforeCdp,
+  withTimeout,
+  openBrowserPage,
 }

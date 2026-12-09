@@ -955,6 +955,57 @@ try {
     await assert.rejects(pendingSend, { message: 'browser exited (21)' })
   }
 
+  // ── 6. A browser that drops the DevTools pipe is diagnosed and replaced ──
+  // Edge on Windows relaunches itself through its compatibility layer unless
+  // told not to; the relaunch loses the `--remote-debugging-pipe` handles and
+  // the process exits 0 a few milliseconds after spawn. That is what made MiMo
+  // unbindable here: every launch reported "browser exited (0)".
+  {
+    const flags = internals.browserLaunchFlags(true)
+    assert.ok(flags.includes('--edge-skip-compat-layer-relaunch'),
+      'the launch must ask Chromium to skip its compat-layer relaunch, or the pipe is dropped')
+    assert.ok(flags.includes('--remote-debugging-pipe'), 'the pipe is the only CDP transport this plugin uses')
+    assert.ok(!flags.includes('--skip-compat-layer-relaunch'),
+      'the prefix-less alias is silently ignored by Edge; passing it would look like a fix without being one')
+    assert.equal(new Set(flags).size, flags.length, 'no flag is passed twice')
+    assert.ok(internals.browserLaunchFlags(false).includes('--new-window'), 'a visible bind opens a real window')
+  }
+
+  {
+    // Every failure mode a launch can have, and whether another browser is
+    // worth trying. A page that loaded but did not sign in must not fall
+    // through to the next candidate: that would repeat the same sign-in.
+    const gone = (message) => internals.browserGoneBeforeCdp(new Error(message))
+    assert.equal(gone('browser exited (0)'), true, 'a compat-layer relaunch exits 0 after dropping the pipe')
+    assert.equal(gone('browser exited (21)'), true, 'a profile lock held by another instance exits 21')
+    assert.equal(gone('DevTools pipe file descriptors are not open.'), true, 'Chrome says this when the pipe handles are gone')
+    assert.equal(internals.browserGoneBeforeCdp(new Error('browser did not answer on the DevTools pipe')), true,
+      'a browser that never answers is not usable either')
+    assert.equal(gone('MiMo console rejected the saved session (HTTP 401)'), false,
+      'a signed-out console is not a browser problem')
+  }
+
+  {
+    // An explicit DSH_QUOTA_BROWSER is authoritative: the plugin must not
+    // silently launch some other installed browser instead.
+    const previous = process.env.DSH_QUOTA_BROWSER
+    process.env.DSH_QUOTA_BROWSER = process.execPath
+    assert.deepEqual(internals.browserCandidates(), [process.execPath], 'an explicit browser is the only candidate')
+    process.env.DSH_QUOTA_BROWSER = path.join(tempRoot, 'no-such-browser.exe')
+    assert.deepEqual(internals.browserCandidates(), [], 'a broken override finds nothing rather than guessing')
+    process.env.DSH_QUOTA_BROWSER = previous
+  }
+
+  {
+    // The handshake timeout has to fire on an otherwise idle loop, or a browser
+    // that accepts the pipe and then goes quiet would hang the bind forever.
+    await assert.rejects(
+      internals.withTimeout(new Promise(() => {}), 120, 'browser did not answer on the DevTools pipe'),
+      { message: 'browser did not answer on the DevTools pipe' },
+    )
+    assert.equal(await internals.withTimeout(Promise.resolve('ok'), 5_000, 'never'), 'ok')
+  }
+
   {
     const profileDir = path.join(tempRoot, 'profile-idle')
     const watched = new EventEmitter()
