@@ -38,7 +38,15 @@ function makeMockHarness ({ providersInherited, providersOverride, envCreds = {}
             const v = credMap.get(k)
             return typeof v === 'string' && v.length > 0 ? { value: v } : null
           },
-          set: async (nameOrRef, val) => { credMap.set(String(nameOrRef), String(val)) },
+          // The real seam refuses an empty value ("an empty stored value is
+          // absent") and makes removal `unset`. A mock that let `set('')`
+          // through is what let the clear-account bug pass the suite.
+          set: async (nameOrRef, val) => {
+            const value = String(val)
+            if (value.length === 0) throw new Error(`credentials-local: an empty value cannot be stored for "${String(nameOrRef)}"; use unset`)
+            credMap.set(String(nameOrRef), value)
+          },
+          unset: async (nameOrRef) => { credMap.delete(String(nameOrRef)) },
           describe: async (nameOrRef) => ({ key: String(nameOrRef), present: credMap.has(String(nameOrRef)) }),
         }
       }
@@ -756,11 +764,34 @@ try {
   assert.equal(signIns(), 4)
   assert.equal(refreshCalls.length, 3)
   // Clearing the account reports "not configured" and never returns secrets.
+  // The seam removes a reference with `unset`; it REFUSES `set(ref, '')`, so a
+  // clear implemented that way threw a 500 and left the credentials in place —
+  // which is exactly the "清除不生效" the user saw.
+  assert.equal(h1.credMap.get('STEPFUN_USERNAME'), 'user@example.com')
+  assert.equal(h1.credMap.get('STEPFUN_PASSWORD'), 'nope')
   const cleared = await h1.invoke('/plugins/dsh-meter/account', {
     method: 'POST', query: '?family=stepfun', body: { clear: true },
   })
+  assert.equal(cleared.statusCode, 200, `clearing must not fail: ${cleared.rawBody}`)
   assert.equal(cleared.json.configured, false)
+  assert.equal(h1.credMap.has('STEPFUN_USERNAME'), false, 'the stored username is really gone')
+  assert.equal(h1.credMap.has('STEPFUN_PASSWORD'), false, 'the stored password is really gone')
   assert.equal((await h1.invoke('/plugins/dsh-meter/account', { query: '?family=stepfun' })).json.configured, false)
+
+  // Clearing MiMo's account works the same way (it is the `autofill` mode).
+  const mimoAccountSet = await h1.invoke('/plugins/dsh-meter/account', {
+    method: 'POST', query: '?family=mimo', body: { username: '19800000000', password: 'pw' },
+  })
+  assert.equal(mimoAccountSet.json.configured, true)
+  assert.equal(mimoAccountSet.json.bound, false, 'a MiMo password cannot bind silently; the window is opened')
+  assert.equal(h1.credMap.get('MIMO_USERNAME'), '19800000000')
+  const mimoCleared = await h1.invoke('/plugins/dsh-meter/account', {
+    method: 'POST', query: '?family=mimo', body: { clear: true },
+  })
+  assert.equal(mimoCleared.statusCode, 200, `clearing MiMo must not fail: ${mimoCleared.rawBody}`)
+  assert.equal(mimoCleared.json.configured, false)
+  assert.equal(h1.credMap.has('MIMO_USERNAME'), false)
+  assert.equal(h1.credMap.has('MIMO_PASSWORD'), false)
 
   // MiMo without a usable cookie and without a configured account: the badge
   // asks for a sign-in instead of reaching for Edge.

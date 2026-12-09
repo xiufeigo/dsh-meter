@@ -3808,11 +3808,13 @@ document.getElementById('save').onclick = async () => {
           }
           const credentials = ctx.get('credentials')
           if (body?.clear === true) {
-            // An empty value resolves to "not configured", so clearing is a
-            // write of two empty strings.
+            // Clearing is `unset`, not a write of an empty string: the seam
+            // refuses to store an empty value ("an empty stored value is
+            // absent"), so `set('')` threw and the whole clear request failed
+            // with a 500 while leaving the credentials in place.
             if (credentials !== undefined) {
-              await credentials.set(ref(envs.username), '')
-              await credentials.set(ref(envs.password), '')
+              await credentials.unset(ref(envs.username))
+              await credentials.unset(ref(envs.password))
             }
             accountCache.set(family, null)
             lastLoginError.delete(family)
