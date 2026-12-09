@@ -302,8 +302,8 @@ window.__ModuleLoader__.load({
       {
         family: 'mimo',
         title: '小米 MiMo',
-        loginUrl: 'https://platform.xiaomimimo.com/console/plan-manage',
-        placeholder: 'api-platform_serviceToken=…; userId=…; …',
+        loginUrl: 'https://mimo.mi.com/platform/console/plan-manage',
+        placeholder: 'mimo-mi-st_serviceToken=…; userId=…; …',
         // `autofill`: credentials are typed into the login window. A new
         // device (Xiaomi calls this 非本机) still needs an SMS code, and the
         // box for it is in this dialog — the browser window is on the host.

@@ -512,9 +512,19 @@ const FAMILY_KEY_ENVS = {
   'deepseek-official': ['DEEPSEEK_API_KEY'],
 }
 
+/**
+ * MiMo's console moved to `mimo.mi.com`. The old `platform.xiaomimimo.com`
+ * origin still resolves but no longer serves the console API — it answers
+ * `404 {"code":404,"message":"No static resource platform/api/v1."}` — so a
+ * session bound there can never read a plan again. Everything MiMo-facing is
+ * spelled from this one place, so the next move is a one-line change.
+ */
+const MIMO_CONSOLE_URL = 'https://mimo.mi.com/platform/console/plan-manage'
+const MIMO_API_ORIGIN = 'https://mimo.mi.com/api/v1'
+
 const CONSOLE_TARGETS = {
   stepfun: { loginUrl: 'https://platform.stepfun.com/plan-subscribe', envName: 'STEPFUN_COOKIE', title: 'StepFun' },
-  mimo: { loginUrl: 'https://platform.xiaomimimo.com/console/plan-manage', envName: 'MIMO_COOKIE', title: '小米 MiMo' },
+  mimo: { loginUrl: MIMO_CONSOLE_URL, envName: 'MIMO_COOKIE', title: '小米 MiMo' },
 }
 
 async function resolveCredential(ctx, names) {
@@ -579,9 +589,16 @@ const LOGIN_TARGETS = {
     // that never signs anyone in — no SSO round trip, no login form. The
     // console route requires auth, so it both bootstraps the SSO renewal on
     // the parked browser and lands a signed-out session on the password form.
-    loginUrl: 'https://platform.xiaomimimo.com/console/plan-manage',
-    domains: ['xiaomimimo.com', 'xiaomi.com', 'mi.com'],
-    apiHost: 'platform.xiaomimimo.com',
+    loginUrl: MIMO_CONSOLE_URL,
+    // The console now lives on `mimo.mi.com`, and the session cookie the API
+    // wants is `mimo-mi-st_serviceToken` on `.mimo.mi.com`. The SSO leg still
+    // runs on `account.xiaomi.com` / `.xiaomi.com`, so those domains stay in
+    // the jar for re-seeding a profile. `xiaomimimo.com` is kept only so a
+    // profile bound before the move still has its old cookies recognised.
+    domains: ['mimo.mi.com', 'mi.com', 'xiaomi.com', 'xiaomimimo.com'],
+    // The host the quota endpoints are called on. A cookie on `.mi.com` or on
+    // `account.xiaomi.com` never reaches it — the same filter a browser applies.
+    apiHost: 'mimo.mi.com',
     apiPath: '/api/v1/',
     label: 'MiMo',
   },
@@ -1992,11 +2009,10 @@ async function queryStepfun(cookie) {
 }
 
 async function queryMimo(cookie) {
-  const base = 'https://platform.xiaomimimo.com/api/v1'
   const headers = { accept: 'application/json', 'user-agent': BROWSER_UA, cookie }
   const [usage, detail] = await Promise.all([
-    fetchJson(`${base}/tokenPlan/usage`, { headers }),
-    fetchJson(`${base}/tokenPlan/detail`, { headers }).catch(() => null),
+    fetchJson(`${MIMO_API_ORIGIN}/tokenPlan/usage`, { headers }),
+    fetchJson(`${MIMO_API_ORIGIN}/tokenPlan/detail`, { headers }).catch(() => null),
   ])
   if (usage.status === 401 || usage.status === 403) throw expiredError(`MiMo console rejected the saved session (HTTP ${usage.status}) — sign in again`)
   if (!usage.ok || usage.data === null || typeof usage.data !== 'object') {
@@ -3796,12 +3812,11 @@ document.getElementById('save').onclick = async () => {
             return json(res, 200, { family, rate: publicResult(rate), plan: publicResult(plan) })
           }
           if (family === 'mimo') {
-            const base = 'https://platform.xiaomimimo.com/api/v1'
             const headers = { accept: 'application/json', 'user-agent': BROWSER_UA, cookie: secret }
             const [usage, detail, balance] = await Promise.all([
-              fetchJson(`${base}/tokenPlan/usage`, { headers }),
-              fetchJson(`${base}/tokenPlan/detail`, { headers }).catch(() => null),
-              fetchJson(`${base}/balance`, { headers }).catch(() => null),
+              fetchJson(`${MIMO_API_ORIGIN}/tokenPlan/usage`, { headers }),
+              fetchJson(`${MIMO_API_ORIGIN}/tokenPlan/detail`, { headers }).catch(() => null),
+              fetchJson(`${MIMO_API_ORIGIN}/balance`, { headers }).catch(() => null),
             ])
             return json(res, 200, {
               family,
@@ -4156,6 +4171,11 @@ export const internals = {
   stepfunPasswordLogin,
   maskAccount,
   mimoCookieUsable,
+  parseMimoRaw,
+  LOGIN_TARGETS,
+  CONSOLE_TARGETS,
+  MIMO_CONSOLE_URL,
+  MIMO_API_ORIGIN,
   loginPageScript,
   loginPageExpression,
   loginAutofillExpression,

@@ -164,33 +164,72 @@ try {
     const cookies = [
       { name: 'serviceToken', value: 'mi-wide', domain: '.mi.com', path: '/' },
       { name: 'userId', value: '1', domain: '.account.xiaomi.com', path: '/' },
-      { name: 'serviceToken', value: 'console', domain: 'platform.xiaomimimo.com', path: '/' },
-      { name: 'serviceToken', value: 'wide', domain: '.xiaomimimo.com', path: '/' },
-      { name: 'pref', value: 'x', domain: 'platform.xiaomimimo.com', path: '/api/' },
-      { name: 'v1', value: 'y', domain: 'platform.xiaomimimo.com', path: '/api/v1' },
-      { name: 'consoleOnly', value: 'z', domain: 'platform.xiaomimimo.com', path: '/console' },
+      { name: 'mimo-mi-st_serviceToken', value: 'console', domain: 'mimo.mi.com', path: '/' },
+      { name: 'mimo-mi-st_serviceToken', value: 'wide', domain: '.mimo.mi.com', path: '/' },
+      { name: 'pref', value: 'x', domain: 'mimo.mi.com', path: '/api/' },
+      { name: 'v1', value: 'y', domain: 'mimo.mi.com', path: '/api/v1' },
+      { name: 'consoleOnly', value: 'z', domain: 'mimo.mi.com', path: '/console' },
       { name: 'unrelated', value: 'y', domain: 'example.com', path: '/' },
     ]
     // Seeding a profile keeps every related cookie, one per (domain, path, name).
-    const all = internals.pickConsoleCookies(cookies, ['xiaomimimo.com', 'xiaomi.com', 'mi.com'])
+    // The console moved to mimo.mi.com, so the wide `.mi.com` cookie is now a
+    // parent-domain cookie of the API host — RFC 6265 sends it, and so does
+    // this filter; it just ranks below the host's own cookie.
+    const all = internals.pickConsoleCookies(cookies, internals.LOGIN_TARGETS.mimo.domains)
     assert.equal(all.length, 7)
-    assert.equal(all.filter((c) => c.name === 'serviceToken').length, 3)
+    assert.equal(all.filter((c) => c.name === 'mimo-mi-st_serviceToken').length, 2)
     // The API host only ever sees what a browser would send it for its usage
     // endpoints (/api/v1/…): host-only and domain cookies that match, longer
-    // paths first; a cookie scoped to another path stays home.
+    // paths first; a cookie scoped to another path stays home. `.mi.com` is a
+    // parent of mimo.mi.com, so its serviceToken qualifies — the account-host
+    // userId does not.
     const header = internals.consoleCookieHeader('mimo', cookies)
-    assert.equal(header, 'v1=y; pref=x; serviceToken=console; serviceToken=wide')
+    assert.equal(header, 'v1=y; pref=x; mimo-mi-st_serviceToken=console; serviceToken=mi-wide; mimo-mi-st_serviceToken=wide')
+    assert.ok(!header.includes('userId'), 'account.xiaomi.com cookies never reach the console API host')
+    assert.ok(internals.mimoCookieUsable(header), 'the filtered header carries a serviceToken')
     assert.equal(internals.consoleCookieHeader('stepfun', [
       { name: 'Oasis-Token', value: 'sso', domain: 'account.stepfun.com', path: '/' },
       { name: 'Oasis-Token', value: 'api', domain: 'platform.stepfun.com', path: '/' },
       { name: 'Oasis-Webid', value: 'w', domain: '.stepfun.com', path: '/' },
     ]), 'Oasis-Token=api; Oasis-Webid=w')
-    assert.equal(internals.cookieDomainMatches('.xiaomi.com', 'platform.xiaomimimo.com'), false)
-    assert.equal(internals.cookieDomainMatches('.xiaomimimo.com', 'platform.xiaomimimo.com'), true)
-    assert.equal(internals.cookieDomainMatches('platform.xiaomimimo.com', 'platform.xiaomimimo.com'), true)
-    assert.equal(internals.cookieDomainMatches('platform.xiaomimimo.com', 'sub.platform.xiaomimimo.com'), false)
+    assert.equal(internals.cookieDomainMatches('.xiaomi.com', 'mimo.mi.com'), false)
+    assert.equal(internals.cookieDomainMatches('.mimo.mi.com', 'mimo.mi.com'), true)
+    assert.equal(internals.cookieDomainMatches('mimo.mi.com', 'mimo.mi.com'), true)
+    assert.equal(internals.cookieDomainMatches('mimo.mi.com', 'sub.mimo.mi.com'), false)
+    // Both cookie spellings must count as a usable MiMo session: the console
+    // issues `mimo-mi-st_serviceToken` today, older profiles hold the
+    // `api-platform_serviceToken` the previous console host set.
+    assert.equal(internals.mimoCookieUsable('mimo-mi-st_serviceToken=abc'), true)
     assert.equal(internals.mimoCookieUsable('api-platform_serviceToken=abc'), true)
     assert.equal(internals.mimoCookieUsable('userId=1'), false)
+    assert.equal(internals.mimoCookieUsable(''), false)
+
+    // The console host migration itself: these are the values the plugin uses.
+    assert.equal(internals.MIMO_API_ORIGIN, 'https://mimo.mi.com/api/v1')
+    assert.ok(internals.LOGIN_TARGETS.mimo.loginUrl.startsWith('https://mimo.mi.com/'),
+      'the login window must open the live console, not the retired platform.xiaomimimo.com origin')
+    assert.equal(internals.LOGIN_TARGETS.mimo.apiHost, 'mimo.mi.com')
+    assert.ok(internals.LOGIN_TARGETS.mimo.domains.includes('mimo.mi.com'))
+    assert.ok(internals.LOGIN_TARGETS.mimo.domains.includes('xiaomi.com'),
+      'the SSO leg still runs on xiaomi.com; its cookies seed the profile')
+    assert.equal(internals.CONSOLE_TARGETS.mimo.loginUrl, internals.LOGIN_TARGETS.mimo.loginUrl)
+
+    // The parser against a real MiMo payload captured from mimo.mi.com: an
+    // annual Lite plan 4.45% through its month, resetting 2027-10-23.
+    const realUsage = {
+      code: 0,
+      message: '',
+      data: {
+        monthUsage: { percent: 0.0445, items: [{ name: 'month_total_token', used: 2189836084, limit: 49200000000, percent: 0.0445 }] },
+        usage: { percent: 0.04, items: [{ name: 'plan_total_token', used: 2189836084, limit: 49200000000, percent: 0.04 }] },
+      },
+    }
+    const realDetail = { code: 0, data: { planCode: 'lite:year', planName: 'Lite', currentPeriodEnd: '2027-10-23 23:59:59', expired: false } }
+    const mimoWindows = internals.parseMimoRaw(realUsage, realDetail)
+    assert.equal(mimoWindows.length, 1)
+    assert.equal(mimoWindows[0].key, '1y', 'a :year plan reports its annual window, not a 30-day one')
+    assert.equal(mimoWindows[0].percent, 4, 'the console 0..1 fraction becomes a percentage')
+    assert.equal(mimoWindows[0].resetsAt, '2027-10-23T15:59:59.000Z', 'the console reports Beijing time and was read as such')
 
     // JWT expiry drives StepFun's proactive renewal.
     const jwt = fakeJwt(600)
@@ -453,15 +492,15 @@ try {
     if (url === 'https://platform.stepfun.com/api/step.openapi.devcenter.Dashboard/GetStepPlanStatus') {
       return { status: 200, data: {} }
     }
-    if (url === 'https://platform.xiaomimimo.com/api/v1/tokenPlan/usage') {
-      // A browser sends platform.xiaomimimo.com only its own serviceToken —
+    if (url === 'https://mimo.mi.com/api/v1/tokenPlan/usage') {
+      // A browser sends mimo.mi.com only its own `mimo-mi-st_serviceToken` —
       // neither account.xiaomi.com's userId nor mi.com's serviceToken reach it.
-      if (cookie.includes('serviceToken=edge-mimo-token') && !cookie.includes('userId=42') && !cookie.includes('mi-com-token')) {
+      if (cookie.includes('mimo-mi-st_serviceToken=edge-mimo-token') && !cookie.includes('userId=42') && !cookie.includes('mi-com-token')) {
         return { status: 200, data: { data: { usage: { percent: 0.2 } } } }
       }
       return { status: 401, data: { message: 'unauthorized' } }
     }
-    if (url === 'https://platform.xiaomimimo.com/api/v1/tokenPlan/detail') {
+    if (url === 'https://mimo.mi.com/api/v1/tokenPlan/detail') {
       return { status: 200, data: { data: { planCode: 'monthly', currentPeriodEnd: '2026-12-31 23:59:59' } } }
     }
 
@@ -584,10 +623,10 @@ try {
     'edge-profile-2': [
       { name: 'passToken', value: 'sso-pass-token', domain: '.account.xiaomi.com', path: '/', expires: -1 },
       { name: 'userId', value: '42', domain: '.account.xiaomi.com', path: '/', expires: -1 },
-      { name: 'api-platform_serviceToken', value: 'edge-mimo-token', domain: 'platform.xiaomimimo.com', path: '/', expires: -1 },
-      // A sibling service token on the wide mi.com domain: must never leak
-      // into the header sent to platform.xiaomimimo.com.
-      { name: 'serviceToken', value: 'mi-com-token', domain: '.mi.com', path: '/', expires: -1 },
+      { name: 'mimo-mi-st_serviceToken', value: 'edge-mimo-token', domain: 'mimo.mi.com', path: '/', expires: -1 },
+      // A service token left on the retired console origin: mimo.mi.com is not
+      // a subdomain of xiaomimimo.com, so it must never reach the API host.
+      { name: 'api-platform_serviceToken', value: 'old-host-token', domain: '.xiaomimimo.com', path: '/', expires: -1 },
     ],
   })
 
@@ -626,7 +665,7 @@ try {
   assert.equal(mimoSync.json.browser, 'Microsoft Edge')
   const mimoJar = JSON.parse(fs.readFileSync(path.join(dataDir, 'browser-profiles', 'mimo', '.dsh-jar.json'), 'utf8'))
   assert.ok(mimoJar.some((c) => c.domain.includes('xiaomi.com') && c.name === 'passToken'))
-  assert.equal(h1.credMap.get('MIMO_COOKIE'), 'api-platform_serviceToken=edge-mimo-token')
+  assert.equal(h1.credMap.get('MIMO_COOKIE'), 'mimo-mi-st_serviceToken=edge-mimo-token')
 
   // ── 1b. Username + password: StepFun signs in over HTTP, no Edge at all ──
   const accountBefore = await h1.invoke('/plugins/dsh-meter/account', { query: '?family=stepfun' })

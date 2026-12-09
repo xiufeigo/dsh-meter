@@ -39,7 +39,7 @@
 | **DeepSeek 账号** | DSH 账号钱包余额（`deepseekAccount.getBalance`） | 否，复用已登录的 DSH 账号 |
 | **DeepSeek** | `GET /user/balance` | 否，复用已有 API Key |
 | **StepFun** | 控制台 `QueryStepPlanRateLimit` | 是，账号密码登录（纯接口，自动续期）或浏览器登录一次 |
-| **小米 MiMo** | 控制台 `tokenPlan/usage` | 是，浏览器登录一次（验证码仅首次），profile 记住受信设备 |
+| **小米 MiMo** | 控制台 `mimo.mi.com/api/v1/tokenPlan/usage` | 是，浏览器登录一次（验证码仅首次），profile 记住受信设备 |
 | **Sub2API** | 自建网关 `GET {baseURL}/v1/usage` | 否，复用该 provider 自己的 API Key |
 | **New API / One API** | 自建网关 `/api/usage/token` 与 `/v1/dashboard/billing/*` | 否，复用该 provider 自己的 API Key |
 
@@ -189,8 +189,13 @@ MiniMax / Kimi / OpenCode Go / DeepSeek 直接复用「设置 → 模型」里�
 - **MiMo 的 token 靠 SSO 续**：后台保活页停在控制台，token 失效时重新落到控制台首页，小米 SSO 用 profile 里的
   `passToken` 静默换新。保活页每 2 分钟读一次 cookie 罐，即使罐子没变也每 5 分钟向控制台强校验一次——
   服务端作废 token 时本地罐子是不会变的，光看"变没变"会被骗。
+- **MiMo 控制台在 2026 年迁到了 `mimo.mi.com`**：旧域名 `platform.xiaomimimo.com` 仍然解析但
+  `/api/v1/...` 一律返回 `404 {"code":404,"message":"No static resource platform/api/v1."}`，
+  会话绑在旧域名上永远读不到额度。现在登录页、Cookie 域、API host 都收敛到
+  `MIMO_CONSOLE_URL` / `MIMO_API_ORIGIN` 两个常量，再搬一次家只改这两行。
+  会话 Cookie 也随之变成 `mimo-mi-st_serviceToken`（保留旧名识别，老 profile 不用重登）。
 - **Cookie 头按浏览器规则拼**：只保留会发给 API host 的 cookie（RFC 6265 domain/path 匹配，长 path 在前），
-  同名不同域的 cookie 不再合并。`.mi.com` 上的 `serviceToken` 永远不会串到 `platform.xiaomimimo.com` 的请求里。
+  同名不同域的 cookie 不再合并。`account.xiaomi.com` 上的 `userId` 永远不会串到 `mimo.mi.com` 的请求里。
 - **Edge 永远只手动**：Edge 对远程调试按连接授权，每连一次弹一次窗，所以自动恢复链里没有它。
 - **徽章位置**在 `conversation.composer.dock` 插槽里。DSH 的 dock 先渲染插槽再渲染上下文环，
   所以用 flex `order` 把自己的节点推到最后一个，落在上下文环右边。
